@@ -11,6 +11,11 @@ export const PORT = Number(process.env.PORT ?? 4747);
 /** Implémentations où Claude travaille en même temps, au plus (les lots attendent une place). */
 export const MAX_PARALLEL = Math.max(1, Number(process.env.CLAUDED_GIT_MAX_PARALLEL ?? 3) || 3);
 
+/** Modèle léger qui classe les notes de l'accueil (`CLAUDED_GIT_HOME_MODEL`, Haiku par défaut). */
+export const HOME_MODEL = process.env.CLAUDED_GIT_HOME_MODEL ?? 'haiku';
+/** Small model of the English coach (`CLAUDED_GIT_ENGLISH_MODEL`, Haiku by default). */
+export const ENGLISH_MODEL = process.env.CLAUDED_GIT_ENGLISH_MODEL ?? 'haiku';
+
 const EFFORTS: EffortLevel[] = ['low', 'medium', 'high', 'xhigh', 'max'];
 /**
  * Effort des sessions dont l'onglet n'en a pas choisi (`CLAUDED_GIT_EFFORT`, `medium` par défaut) :

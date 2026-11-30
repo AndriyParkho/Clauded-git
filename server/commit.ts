@@ -23,22 +23,22 @@ function strip(text: string): string {
  */
 async function commitMessage(cwd: string, model: string, issueNumber: number | null): Promise<string> {
     const [stat, diff, recent] = await Promise.all([git(cwd, ['diff', '--cached', '--stat']), git(cwd, ['diff', '--cached']), git(cwd, ['log', '-8', '--format=%s'])]);
-    const patch = diff.stdout.length > DIFF_LIMIT ? `${diff.stdout.slice(0, DIFF_LIMIT)}\n… (diff coupé)` : diff.stdout;
+    const patch = diff.stdout.length > DIFF_LIMIT ? `${diff.stdout.slice(0, DIFF_LIMIT)}\n… (diff truncated)` : diff.stdout;
     const prompt = [
-        'Écris le message de commit de ces changements.',
-        '- Conventional Commits (`feat: …`, `fix: …`, `refactor: …`, `chore: …`), titre de 72 caractères au plus, à l\'impératif.',
-        '- Même langue et même style que les derniers commits du dépôt ci-dessous.',
-        '- Un corps court (quelques puces) seulement si le titre ne suffit pas.',
-        ...(issueNumber !== null ? [`- Termine le corps par la ligne \`Refs #${issueNumber}\`.`] : []),
-        '- Réponds uniquement par le message, sans bloc de code ni commentaire.',
+        'Write the commit message for these changes.',
+        '- Conventional Commits (`feat: …`, `fix: …`, `refactor: …`, `chore: …`), title of 72 characters at most, in the imperative mood.',
+        '- Same language and same style as the repository\'s recent commits below.',
+        '- A short body (a few bullet points) only if the title is not enough.',
+        ...(issueNumber !== null ? [`- End the body with the line \`Refs #${issueNumber}\`.`] : []),
+        '- Reply with the message only, without a code block or commentary.',
         '',
-        'Derniers commits :',
-        recent.stdout.trim() || '(aucun)',
+        'Recent commits:',
+        recent.stdout.trim() || '(none)',
         '',
-        'Fichiers :',
+        'Files:',
         stat.stdout.trim(),
         '',
-        'Diff :',
+        'Diff:',
         patch,
     ].join('\n');
 
@@ -51,23 +51,24 @@ async function commitMessage(cwd: string, model: string, issueNumber: number | n
                 cwd,
                 model,
                 tools: [],
+                persistSession: false,
                 settingSources: [],
                 mcpServers: {},
                 strictMcpConfig: true,
                 maxTurns: 1,
                 abortController: abort,
-                systemPrompt: 'Tu écris des messages de commit git clairs et concis.',
+                systemPrompt: 'You write clear, concise git commit messages.',
                 env: { ...process.env, CLAUDECODE: undefined },
             },
         });
         for await (const message of q) {
             if (message.type !== 'result') continue;
-            if (message.subtype !== 'success') throw new Error(`génération interrompue (${message.subtype})`);
+            if (message.subtype !== 'success') throw new Error(`generation interrupted (${message.subtype})`);
             const text = strip(message.result);
-            if (!text) throw new Error('message vide');
+            if (!text) throw new Error('empty message');
             return text;
         }
-        throw new Error('pas de réponse');
+        throw new Error('no response');
     } finally {
         clearTimeout(timer);
     }
@@ -80,15 +81,15 @@ async function commitMessage(cwd: string, model: string, issueNumber: number | n
  * et celle d'intégration, sauf `allowProtected`.
  */
 export async function commitAndPush(repo: Repo, run: Run, options: { allowProtected?: boolean } = {}): Promise<JobInfo> {
-    if (run.state === 'running') throw new Error('Claude travaille encore dans cet onglet : attends la fin du tour.');
+    if (run.state === 'running') throw new Error('Claude is still working in this tab: wait for the turn to finish.');
     const [status, profile] = await Promise.all([worktreeStatus(run.cwd), loadProfile(repo)]);
     const branch = status.branch;
-    if (!branch) throw new Error('HEAD détaché : pas de branche à pousser.');
-    if (status.conflicted.length > 0) throw new Error(`merge en cours avec des conflits : ${status.conflicted.join(', ')}`);
+    if (!branch) throw new Error('Detached HEAD: no branch to push.');
+    if (status.conflicted.length > 0) throw new Error(`merge in progress with conflicts: ${status.conflicted.join(', ')}`);
     if (!options.allowProtected && (branch === profile.baseBranch || branch === profile.integrationBranch)) {
         throw new Error(`protected:${branch}`);
     }
-    if (!status.dirty && status.hasUpstream && status.ahead === 0) throw new Error('Rien à commiter ni à pousser.');
+    if (!status.dirty && status.hasUpstream && status.ahead === 0) throw new Error('Nothing to commit or push.');
 
     return jobs.task(run.id, 'Commit & push', async (log) => {
         const step = async (args: string[]): Promise<boolean> => {
@@ -101,13 +102,13 @@ export async function commitAndPush(repo: Repo, run: Run, options: { allowProtec
 
         if (status.dirty) {
             if (!(await step(['add', '-A']))) return false;
-            log(`Message de commit écrit par ${profile.commitModel}…`);
+            log(`Commit message written by ${profile.commitModel}…`);
             let message: string;
             try {
                 message = await commitMessage(run.cwd, profile.commitModel, run.issueNumber);
             } catch (error) {
-                message = `chore: mise à jour de ${branch}${run.issueNumber !== null ? `\n\nRefs #${run.issueNumber}` : ''}`;
-                log(`(génération impossible : ${error instanceof Error ? error.message : String(error)} ; message par défaut)`);
+                message = `chore: update ${branch}${run.issueNumber !== null ? `\n\nRefs #${run.issueNumber}` : ''}`;
+                log(`(could not generate: ${error instanceof Error ? error.message : String(error)}; using default message)`);
             }
             log(`\n${message}\n`);
             // Les hooks du dépôt (lint-staged…) tournent comme d'habitude : un échec arrête tout.

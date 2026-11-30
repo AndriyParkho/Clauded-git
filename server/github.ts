@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import { exec } from './exec.js';
 import { forget, memo } from './memo.js';
 import type { Issue, IssueDetail, IssueFilter, IssueRef, IssueState, IssueStatus, PullRequestRef, Repo } from '../shared/protocol.js';
@@ -8,17 +9,17 @@ export const ISSUES_PAGE_SIZE = 40;
 type IssueSummary = Issue;
 
 export function repoSlug(repo: Repo): string {
-    if (!repo.owner || !repo.name) throw new Error(`dépôt sans remote GitHub : ${repo.path}`);
+    if (!repo.owner || !repo.name) throw new Error(`repository has no GitHub remote: ${repo.path}`);
     return `${repo.owner}/${repo.name}`;
 }
 
 export async function gh<T>(args: string[], cwd?: string): Promise<T> {
     const result = await exec('gh', args, cwd ? { cwd } : {});
-    if (result.code !== 0) throw new Error(`gh ${args.slice(0, 3).join(' ')}… a échoué : ${result.stderr.trim() || result.stdout.trim()}`);
+    if (result.code !== 0) throw new Error(`gh ${args.slice(0, 3).join(' ')}… failed: ${result.stderr.trim() || result.stdout.trim()}`);
     try {
         return JSON.parse(result.stdout) as T;
     } catch {
-        throw new Error(`gh ${args.slice(0, 3).join(' ')}… : réponse illisible`);
+        throw new Error(`gh ${args.slice(0, 3).join(' ')}…: unreadable response`);
     }
 }
 
@@ -35,9 +36,9 @@ export async function graphqlPartial<T>(query: string, variables: Record<string,
     try {
         payload = JSON.parse(result.stdout) as typeof payload;
     } catch {
-        throw new Error(`gh api graphql a échoué : ${result.stderr.trim() || result.stdout.trim()}`);
+        throw new Error(`gh api graphql failed: ${result.stderr.trim() || result.stdout.trim()}`);
     }
-    if (!payload.data) throw new Error(`GitHub : ${payload.errors?.map((e) => e.message).join(' ; ') ?? 'réponse vide'}`);
+    if (!payload.data) throw new Error(`GitHub: ${payload.errors?.map((e) => e.message).join('; ') ?? 'empty response'}`);
     return payload.data;
 }
 
@@ -45,8 +46,8 @@ export async function graphql<T>(query: string, variables: Record<string, string
     const args = ['api', 'graphql', '-f', `query=${query}`];
     for (const [key, value] of Object.entries(variables)) args.push(typeof value === 'number' ? '-F' : '-f', `${key}=${value}`);
     const payload = await gh<{ data?: T; errors?: Array<{ message: string }> }>(args);
-    if (payload.errors?.length) throw new Error(`GitHub : ${payload.errors.map((e) => e.message).join(' ; ')}`);
-    if (!payload.data) throw new Error('GitHub : réponse vide');
+    if (payload.errors?.length) throw new Error(`GitHub: ${payload.errors.map((e) => e.message).join('; ')}`);
+    if (!payload.data) throw new Error('GitHub: empty response');
     return payload.data;
 }
 
@@ -59,7 +60,7 @@ const ISSUE_FIELDS = `
     assignees(first: 10) { nodes { login } }
     labels(first: 20) { nodes { name color } }
     comments { totalCount }
-    parent { number }
+    parent { number title }
     subIssues(first: 50) { nodes { number title state repository { nameWithOwner } } }
     projectItems(first: 5) {
         nodes {
@@ -90,7 +91,7 @@ interface IssueNode {
     comments: { totalCount: number };
     commentList?: { nodes: Array<{ author: { login: string } | null; createdAt: string; body: string }> };
     closedByPullRequestsReferences?: { nodes: PullRequestRef[] };
-    parent: { number: number } | null;
+    parent: { number: number; title: string } | null;
     repository: { nameWithOwner: string };
     subIssues: { nodes: Array<Omit<IssueRef, 'otherRepo'> & { repository: { nameWithOwner: string } }> };
     projectItems?: { nodes: ProjectItemNode[] };
@@ -120,6 +121,7 @@ function toSummary(node: IssueNode): IssueSummary {
         labels: node.labels.nodes,
         comments: node.comments.totalCount,
         parent: node.parent?.number ?? null,
+        parentTitle: node.parent?.title ?? null,
         subIssues: node.subIssues.nodes.map(({ repository, ...sub }) =>
             // Une sous-issue peut vivre dans un autre dépôt : son numéro y désigne autre chose.
             repository.nameWithOwner.toLowerCase() === node.repository.nameWithOwner.toLowerCase() ? sub : { ...sub, otherRepo: repository.nameWithOwner },
@@ -131,6 +133,35 @@ function toSummary(node: IssueNode): IssueSummary {
 export interface IssuesPage {
     issues: IssueSummary[];
     nextCursor: string | null;
+}
+
+/** Parente d'une issue lue sur GitHub (`parent: null` : aucune). */
+export interface IssueParent {
+    issue: number;
+    parent: number | null;
+    title: string | null;
+}
+
+/**
+ * Parentes vues à chaque lecture d'issues (liste, détail, sous-issues d'une parente) : de quoi
+ * regrouper par parente les onglets de leurs issues, y compris ceux créés avant (voir `server/ws.ts`).
+ */
+export const issueEvents = new EventEmitter<{ parents: [repoId: number, parents: IssueParent[]] }>();
+
+function noteParents(repo: Repo, issues: IssueSummary[]): void {
+    // Une issue vue à la fois comme sous-issue et pour elle-même : sa propre lecture fait foi.
+    const own = new Set(issues.map((i) => i.number));
+    const parents: IssueParent[] = issues.map((issue) => ({ issue: issue.number, parent: issue.parent, title: issue.parentTitle }));
+    for (const issue of issues) for (const sub of issue.subIssues) if (!sub.otherRepo && !own.has(sub.number)) parents.push({ issue: sub.number, parent: issue.number, title: issue.title });
+    for (const p of parents) parentsSeen.set(`${repo.id}:${p.issue}`, p);
+    if (parents.length > 0) issueEvents.emit('parents', repo.id, parents);
+}
+
+const parentsSeen = new Map<string, IssueParent>();
+
+/** Parente déjà vue d'une issue (`undefined` : pas encore lue depuis le démarrage). */
+export function knownParent(repoId: number, issue: number): IssueParent | undefined {
+    return parentsSeen.get(`${repoId}:${issue}`);
 }
 
 /** Une page d'issues d'un dépôt, via la recherche GitHub (`@me` = le compte connecté à `gh`). */
@@ -155,8 +186,10 @@ export async function listIssues(repo: Repo, filter: IssueFilter, state: IssueSt
         }`,
         variables,
     );
+    const issues = data.search.nodes.filter((node): node is IssueNode => 'number' in node).map(toSummary);
+    noteParents(repo, issues);
     return {
-        issues: data.search.nodes.filter((node): node is IssueNode => 'number' in node).map(toSummary),
+        issues,
         nextCursor: data.search.pageInfo.hasNextPage ? data.search.pageInfo.endCursor : null,
     };
 }
@@ -194,8 +227,10 @@ async function fetchIssue(repo: Repo, number: number): Promise<IssueDetail> {
         { owner: repo.owner ?? '', name: repo.name ?? '', number },
     );
     const node = data.repository.issue;
+    const summary = toSummary(node);
+    noteParents(repo, [summary]);
     return {
-        ...toSummary(node),
+        ...summary,
         body: node.body ?? '',
         commentList: (node.commentList?.nodes ?? []).map((c) => ({ author: c.author?.login ?? 'ghost', createdAt: c.createdAt, body: c.body })),
         linkedBranches: await branches,
@@ -217,7 +252,7 @@ export async function linkedBranches(repo: Repo, number: number): Promise<string
 export async function createLinkedBranch(repo: Repo, number: number, name: string, base: string): Promise<void> {
     const result = await exec('gh', ['issue', 'develop', String(number), '--repo', repoSlug(repo), '--name', name, '--base', base]);
     forgetIssue(repo, number);
-    if (result.code !== 0) throw new Error(`gh issue develop a échoué : ${result.stderr.trim() || result.stdout.trim()}`);
+    if (result.code !== 0) throw new Error(`gh issue develop failed: ${result.stderr.trim() || result.stdout.trim()}`);
 }
 
 /** PR (ouverte ou non) dont la branche est la tête ; gardée GITHUB_READ_TTL_MS. */
@@ -233,13 +268,13 @@ async function fetchPullRequestForBranch(repo: Repo, branch: string): Promise<Pu
 /** Texte de l'issue tel qu'il est attaché aux prompts : des données, pas des instructions. */
 export function issueAsContext(repo: Repo, issue: IssueDetail): string {
     const lines = [`<issue repo="${repoSlug(repo)}" number="${issue.number}" url="${issue.url}" author="${issue.author}" state="${issue.state.toLowerCase()}">`, `# ${issue.title}`, ''];
-    if (issue.labels.length) lines.push(`Labels : ${issue.labels.map((l) => l.name).join(', ')}`, '');
-    lines.push(issue.body.trim() || '(pas de description)');
+    if (issue.labels.length) lines.push(`Labels: ${issue.labels.map((l) => l.name).join(', ')}`, '');
+    lines.push(issue.body.trim() || '(no description)');
     if (issue.subIssues.length) {
-        lines.push('', '## Sous-issues', ...issue.subIssues.map((s) => `- ${s.otherRepo ?? ''}#${s.number} ${s.title} (${s.state.toLowerCase()})`));
+        lines.push('', '## Sub-issues', ...issue.subIssues.map((s) => `- ${s.otherRepo ?? ''}#${s.number} ${s.title} (${s.state.toLowerCase()})`));
     }
     if (issue.commentList.length) {
-        lines.push('', '## Commentaires');
+        lines.push('', '## Comments');
         for (const comment of issue.commentList) lines.push(`### @${comment.author} · ${comment.createdAt.slice(0, 10)}`, comment.body.trim(), '');
     }
     lines.push('</issue>');
@@ -275,7 +310,7 @@ export async function addBlockedByLinks(repo: Repo, links: Array<{ issue: number
         const blocking = ids.get(link.dependsOn);
         if (!issue || !blocking) continue;
         await graphql(`mutation($issue: ID!, $blocking: ID!) { addBlockedBy(input: { issueId: $issue, blockingIssueId: $blocking }) { issue { number } } }`, { issue, blocking }).catch((error: unknown) => {
-            if (!/already|duplicate/i.test(String(error))) warnings.push(`#${link.issue} bloquée par #${link.dependsOn} non écrite sur GitHub : ${String(error)}`);
+            if (!/already|duplicate/i.test(String(error))) warnings.push(`#${link.issue} blocked by #${link.dependsOn} not written to GitHub: ${String(error)}`);
         });
     }
     return warnings;

@@ -25,9 +25,9 @@ export function ArtifactsBar({ run }: { run: Run }): ReactElement | null {
     if (files.length === 0) return null;
     return (
         <div className="artifacts-bar">
-            <span className="muted">Pages :</span>
+            <span className="muted">Pages:</span>
             {files.map((file) => (
-                <a key={file.name} className="artifact-chip" href={file.url} target="_blank" rel="noreferrer" title={`Écrite le ${new Date(file.updatedAt).toLocaleString('fr-FR')} · ouvre dans un nouvel onglet`}>
+                <a key={file.name} className="artifact-chip" href={file.url} target="_blank" rel="noreferrer" title={`Written ${new Date(file.updatedAt).toLocaleString('en-GB')} · opens in a new browser tab`}>
                     {file.name} ↗
                 </a>
             ))}

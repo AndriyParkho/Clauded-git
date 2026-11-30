@@ -10,7 +10,7 @@ const RepoRunView = lazy(() => import('./run/RepoRunView').then((m) => ({ defaul
 const SpecView = lazy(() => import('./spec/SpecView').then((m) => ({ default: m.SpecView })));
 
 function Loading(): ReactElement {
-    return <div className="muted pad">chargement…</div>;
+    return <div className="muted pad">loading…</div>;
 }
 
 /**

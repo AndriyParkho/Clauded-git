@@ -5,7 +5,7 @@ import { Icon } from '../Icon';
 import { Menu, MenuLabel } from '../Menu';
 import type { GithubLink, Run, RunLinks, WorkflowLink } from '../../../../shared/protocol';
 
-const STATES: Record<GithubLink['state'], string> = { OPEN: 'ouverte', CLOSED: 'fermée', MERGED: 'mergée' };
+const STATES: Record<GithubLink['state'], string> = { OPEN: 'open', CLOSED: 'closed', MERGED: 'merged' };
 const EMPTY: RunLinks = { links: [], workflows: [] };
 /** Tant qu'un workflow tourne, son état est relu à cet intervalle. */
 const POLL_MS = 30_000;
@@ -66,7 +66,7 @@ export function GithubLinks({ run }: { run: Run }): ReactElement | null {
                     href={link.url}
                     target="_blank"
                     rel="noreferrer"
-                    title={`${link.title}\n${link.kind === 'pr' ? 'PR' : 'Issue'} ${STATES[link.state]}${link.isDraft ? ' (draft)' : ''} · ouvrir sur GitHub`}
+                    title={`${link.title}\n${link.kind === 'pr' ? 'PR' : 'Issue'} ${STATES[link.state]}${link.isDraft ? ' (draft)' : ''} · open on GitHub`}
                 >
                     <Icon name={link.kind === 'pr' ? 'pr' : 'issue'} size={12} />
                     {link.kind === 'pr' ? 'PR ' : ''}#{link.number}
@@ -76,17 +76,17 @@ export function GithubLinks({ run }: { run: Run }): ReactElement | null {
                 <Menu
                     className={`github-workflows workflow-${overall}`}
                     small
-                    title="Workflows GitHub Actions lancés par les merges"
+                    title="GitHub Actions workflows triggered by the merges"
                     label={
                         <>
-                            Déploiements
+                            Deployments
                             {counts.success > 0 && <span className="wf-count workflow-success">✓{counts.success}</span>}
                             {counts.running > 0 && <span className="wf-count workflow-running">◷{counts.running}</span>}
                             {counts.failure > 0 && <span className="wf-count workflow-failure">✗{counts.failure}</span>}
                         </>
                     }
                 >
-                    <MenuLabel>Lancés par les merges</MenuLabel>
+                    <MenuLabel>Triggered by the merges</MenuLabel>
                     {data.workflows.map((w) => (
                         <a
                             key={w.id}
@@ -95,7 +95,7 @@ export function GithubLinks({ run }: { run: Run }): ReactElement | null {
                             href={w.url}
                             target="_blank"
                             rel="noreferrer"
-                            title={`${w.status === 'completed' ? `terminé : ${w.conclusion ?? '?'}` : 'en cours'} · ouvrir sur GitHub`}
+                            title={`${w.status === 'completed' ? `finished: ${w.conclusion ?? '?'}` : 'running'} · open on GitHub`}
                         >
                             <span className="wf-icon">{workflowIcon(w)}</span>
                             <span className="wf-name">{w.name}</span>

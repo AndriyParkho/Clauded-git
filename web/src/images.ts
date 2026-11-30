@@ -12,7 +12,7 @@ function readAsDataUrl(blob: Blob): Promise<string> {
     return new Promise((resolve, reject) => {
         const reader = new FileReader();
         reader.onload = () => resolve(String(reader.result));
-        reader.onerror = () => reject(reader.error ?? new Error('lecture impossible'));
+        reader.onerror = () => reject(reader.error ?? new Error('cannot read file'));
         reader.readAsDataURL(blob);
     });
 }
@@ -21,7 +21,7 @@ function loadImage(url: string): Promise<HTMLImageElement> {
     return new Promise((resolve, reject) => {
         const image = new Image();
         image.onload = () => resolve(image);
-        image.onerror = () => reject(new Error('image illisible'));
+        image.onerror = () => reject(new Error('unreadable image'));
         image.src = url;
     });
 }
@@ -29,7 +29,7 @@ function loadImage(url: string): Promise<HTMLImageElement> {
 /** Convertit un fichier image en pièce jointe base64, réduite si elle dépasse `MAX_SIDE`. */
 export async function toAttachment(file: Blob & { name?: string }): Promise<ImageAttachment> {
     const type = file.type || 'image/png';
-    if (!type.startsWith('image/')) throw new Error(`pas une image : ${type}`);
+    if (!type.startsWith('image/')) throw new Error(`not an image: ${type}`);
     const url = await readAsDataUrl(file);
     const image = await loadImage(url);
     const scale = Math.min(1, MAX_SIDE / Math.max(image.naturalWidth, image.naturalHeight));
@@ -43,7 +43,7 @@ export async function toAttachment(file: Blob & { name?: string }): Promise<Imag
     canvas.width = Math.round(image.naturalWidth * scale);
     canvas.height = Math.round(image.naturalHeight * scale);
     const context = canvas.getContext('2d');
-    if (!context) throw new Error('canvas indisponible');
+    if (!context) throw new Error('canvas unavailable');
     context.drawImage(image, 0, 0, canvas.width, canvas.height);
     const mediaType: ImageMediaType = type === 'image/jpeg' ? 'image/jpeg' : 'image/png';
     const out = canvas.toDataURL(mediaType, 0.92);

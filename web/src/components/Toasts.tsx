@@ -8,7 +8,7 @@ import { Icon } from './Icon';
 /** Durée d'affichage d'une réussite ou d'une info, hors survol et fenêtre en arrière-plan. */
 const AUTO_DISMISS_MS = 4000;
 
-const KIND_LABEL: Record<NoticeKind, string> = { error: 'Erreur', success: 'Réussi', info: 'Info' };
+const KIND_LABEL: Record<NoticeKind, string> = { error: 'Error', success: 'Success', info: 'Info' };
 
 /** Pictogramme de la sorte de toast (✓, i, !), dessiné ici pour ne pas toucher au jeu d'icônes. */
 function KindGlyph({ kind }: { kind: NoticeKind }): ReactElement {
@@ -80,7 +80,7 @@ function Toast({ notice, windowActive }: { notice: Notice; windowActive: boolean
             }}
         >
             <KindGlyph kind={notice.kind} />
-            <span className="toast-sr">{KIND_LABEL[notice.kind]} : </span>
+            <span className="toast-sr">{KIND_LABEL[notice.kind]}: </span>
             <div className="toast-body">
                 <div className="toast-message">
                     {notice.runId !== undefined ? `#${notice.runId} · ` : ''}
@@ -98,7 +98,7 @@ function Toast({ notice, windowActive }: { notice: Notice; windowActive: boolean
                     </button>
                 )}
             </div>
-            <button className="toast-close" onClick={close} aria-label="Fermer la notification" title="Fermer">
+            <button className="toast-close" onClick={close} aria-label="Dismiss notification" title="Dismiss">
                 <Icon name="x" size={14} />
             </button>
         </div>

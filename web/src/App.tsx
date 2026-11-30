@@ -4,13 +4,13 @@ import { Rail } from './components/Rail';
 import { CommandPalette } from './components/CommandPalette';
 import { ShortcutsDialog, useShortcuts } from './components/Shortcuts';
 import { NewIntentDialog } from './components/NewIntentDialog';
+import { HomePage } from './components/home/HomePage';
 import { IssuesPage } from './components/issues/IssuesPage';
 import { PullsPage } from './components/pulls/PullsPage';
 import { ReposPage } from './components/ReposPage';
 import { RunContent } from './components/RunContent';
 import { SpecsPage } from './components/spec/SpecsPage';
 import { Workspace } from './components/Workspace';
-import { ProgressOverlay } from './components/Progress';
 import { Toasts } from './components/Toasts';
 import { useAttention } from './attention';
 import { activeRun, useStore } from './store';
@@ -33,7 +33,8 @@ export function App(): ReactElement {
     if (page === 'repos') content = <ReposPage />;
     else if (page === 'pulls') content = <PullsPage />;
     else if (page === 'specs') content = <SpecsPage />;
-    else if (page === 'issues' || !run) content = <IssuesPage />;
+    else if (page === 'issues') content = <IssuesPage />;
+    else if (page === 'home' || !run) content = <HomePage />;
     else content = <RunContent run={run} />;
 
     return (
@@ -45,8 +46,7 @@ export function App(): ReactElement {
             <CommandPalette />
             <ShortcutsDialog />
             <NewIntentDialog />
-            <ProgressOverlay />
-            {!connected && <div className="banner">Serveur injoignable, reconnexion…</div>}
+            {!connected && <div className="banner">Server unreachable, reconnecting…</div>}
             <Toasts />
         </div>
     );

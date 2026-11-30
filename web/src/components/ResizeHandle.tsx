@@ -63,7 +63,7 @@ export function ResizeHandle({ sizeKey, current, min, max, direction, label, cla
             aria-orientation="vertical"
             aria-label={label}
             tabIndex={0}
-            title={`${label} : glisser pour redimensionner, double-clic pour la largeur par défaut`}
+            title={`${label}: drag to resize, double-click for the default width`}
             onPointerDown={onPointerDown}
             onPointerMove={onPointerMove}
             onPointerUp={onPointerUp}
@@ -89,7 +89,7 @@ export function ResizablePane({ sizeKey, className, children }: { sizeKey: strin
                 min={300}
                 max={() => (box.current?.parentElement?.offsetWidth ?? 1200) - 320}
                 direction={-1}
-                label="Largeur du détail"
+                label="Detail width"
                 className="edge-left"
             />
             {/* La poignée reste hors de la zone qui défile. */}

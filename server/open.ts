@@ -22,8 +22,8 @@ async function isKnownPath(path: string): Promise<boolean> {
 
 /** Ouvre un dossier dans VS Code, le Finder, Terminal ou iTerm. */
 export async function openIn(path: string, app: OpenApp): Promise<void> {
-    if (!(await isKnownPath(path))) throw new Error(`dossier inconnu de l'app : ${path}`);
+    if (!(await isKnownPath(path))) throw new Error(`folder unknown to the app: ${path}`);
     const [file, args] = (COMMANDS[app] ?? COMMANDS.vscode)(path);
     const result = await exec(file, args);
-    if (result.code !== 0) throw new Error(result.stderr.trim() || `${file} a échoué`);
+    if (result.code !== 0) throw new Error(result.stderr.trim() || `${file} failed`);
 }

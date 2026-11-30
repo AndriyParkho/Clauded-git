@@ -8,8 +8,8 @@
         "node": ">=22"
     },
     "scripts": {
-        "dev": "concurrently -n server,web -c blue,magenta \"tsx watch --clear-screen=false server/index.ts\" \"vite --config web/vite.config.ts\"",
-        "dev:test": "mkdir -p /tmp/clauded-test/profiles && cp -R ~/.clauded-git/profiles/. /tmp/clauded-test/profiles/ && concurrently -n server,web -c blue,magenta \"PORT=4848 CLAUDED_GIT_HOME=/tmp/clauded-test tsx watch --clear-screen=false server/index.ts\" \"API_PORT=4848 WEB_PORT=5174 vite --config web/vite.config.ts\"",
+        "dev": "concurrently -k -n server,web -c blue,magenta \"tsx watch --clear-screen=false server/index.ts\" \"vite --config web/vite.config.ts\"",
+        "dev:test": "mkdir -p /tmp/clauded-test/profiles && cp -R ~/.clauded-git/profiles/. /tmp/clauded-test/profiles/ && concurrently -k -n server,web -c blue,magenta \"PORT=4848 CLAUDED_GIT_HOME=/tmp/clauded-test tsx watch --clear-screen=false server/index.ts\" \"API_PORT=4848 WEB_PORT=5174 vite --config web/vite.config.ts\"",
         "start": "tsx server/index.ts",
         "build": "vite build --config web/vite.config.ts",
         "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p web/tsconfig.json",

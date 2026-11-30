@@ -73,14 +73,14 @@ const FALLBACK_MODELS: ModelChoice[] = [
     { value: 'claude-haiku-5-5', displayName: 'Haiku 5.5', description: '' },
 ];
 const MODES: Array<{ value: PermissionMode; label: string }> = [
-    { value: 'default', label: "normal (tout accepté par l'app)" },
-    { value: 'acceptEdits', label: 'éditions acceptées' },
+    { value: 'default', label: 'normal (app accepts everything)' },
+    { value: 'acceptEdits', label: 'accept edits' },
     { value: 'plan', label: 'plan mode' },
     { value: 'bypassPermissions', label: 'bypass' },
 ];
 const APPS: Array<{ value: OpenApp; label: string; keywords: string }> = [
-    { value: 'vscode', label: 'VS Code', keywords: 'vscode code editeur' },
-    { value: 'finder', label: 'Finder', keywords: 'finder dossier' },
+    { value: 'vscode', label: 'VS Code', keywords: 'vscode code editor' },
+    { value: 'finder', label: 'Finder', keywords: 'finder folder' },
     { value: 'terminal', label: 'Terminal', keywords: 'terminal shell' },
     { value: 'iterm', label: 'iTerm', keywords: 'iterm terminal shell' },
 ];
@@ -89,9 +89,9 @@ const APPS: Array<{ value: OpenApp; label: string; keywords: string }> = [
 function runPanels(run: Run): Array<{ panel: Panel; label: string; icon: IconName; keywords?: string }> {
     if (run.type === 'spec') {
         return [
-            { panel: 'spec', label: 'Afficher la spec', icon: 'spec' },
-            { panel: 'versions', label: 'Afficher les versions de la spec', icon: 'history', keywords: 'historique' },
-            { panel: 'plan', label: 'Afficher le découpage en issues', icon: 'issue', keywords: 'plan' },
+            { panel: 'spec', label: 'Show the spec', icon: 'spec' },
+            { panel: 'versions', label: 'Show spec versions', icon: 'history', keywords: 'history' },
+            { panel: 'plan', label: 'Show the issue breakdown', icon: 'issue', keywords: 'plan' },
         ];
     }
     return run.repoId !== null ? repoRunPanels(run) : [];
@@ -100,11 +100,11 @@ function runPanels(run: Run): Array<{ panel: Panel; label: string; icon: IconNam
 /** Ce que les merges de l'onglet touchent (`null` : pas de merge pour ce type d'onglet). */
 function mergeTarget(run: Run): string | null {
     if (run.repoId === null) return null;
-    if (run.type === 'implement') return run.branch ?? 'la branche';
-    if (run.type === 'pr') return run.branch ?? `la branche de la PR #${run.prNumber ?? '?'}`;
-    if (run.type === 'chat' && run.issueNumber !== null) return `la branche de l'issue #${run.issueNumber}`;
-    if (run.type === 'chat' && run.prNumber !== null) return `la branche de la PR #${run.prNumber}`;
-    if (run.type === 'chat') return 'la branche du dossier';
+    if (run.type === 'implement') return run.branch ?? 'the branch';
+    if (run.type === 'pr') return run.branch ?? `the branch of PR #${run.prNumber ?? '?'}`;
+    if (run.type === 'chat' && run.issueNumber !== null) return `the branch of issue #${run.issueNumber}`;
+    if (run.type === 'chat' && run.prNumber !== null) return `the branch of PR #${run.prNumber}`;
+    if (run.type === 'chat') return 'the folder branch';
     return null;
 }
 
@@ -137,24 +137,24 @@ async function startMerge(run: Run, confirm: string, start: () => Promise<JobInf
  * sans recherche.
  */
 function runActions(run: Run, profile: Profile | undefined, models: ModelChoice[] | undefined): { all: Item[]; featured: Item[] } {
-    const group = `Onglet : ${run.title}`;
+    const group = `Tab: ${run.title}`;
     const item = (id: string, rest: Omit<Item, 'id' | 'group' | 'runId'>): Item => ({ id: `tab-${run.id}-${id}`, group, runId: run.id, ...rest });
     const setPanel = (panel: Panel): void => useStore.getState().setPanel(run.id, panel);
     const panels = runPanels(run);
     const hasJobs = panels.some((p) => p.panel === 'jobs');
 
     const interrupt: Item[] =
-        run.state === 'running' ? [item('interrupt', { label: 'Interrompre Claude', icon: 'x', keywords: 'stop arreter interrupt', run: () => send({ type: 'interrupt', runId: run.id }) })] : [];
+        run.state === 'running' ? [item('interrupt', { label: 'Interrupt Claude', icon: 'x', keywords: 'stop halt interrupt cancel', run: () => send({ type: 'interrupt', runId: run.id }) })] : [];
 
-    const panelItems = panels.map((p) => item(`panel-${p.panel}`, { label: p.label, icon: p.icon, keywords: `panneau ${p.keywords ?? ''}`, run: () => setPanel(p.panel) }));
+    const panelItems = panels.map((p) => item(`panel-${p.panel}`, { label: p.label, icon: p.icon, keywords: `panel ${p.keywords ?? ''}`, run: () => setPanel(p.panel) }));
 
     // Commandes du profil : seulement dans les onglets à worktree (ceux qui ont des logs).
     const launch = (action: () => Promise<JobInfo>) => async (): Promise<void> => {
         setPanel('jobs');
         await action();
     };
-    const commandItems: Item[] = hasJobs && profile ? Object.entries(profile.commands).map(([name, command]) => item(`cmd-${name}`, { label: `Lancer ${name}`, detail: command, icon: 'play', keywords: 'commande', run: launch(async () => api.command(run.id, name, await commandProject(run.id))) })) : [];
-    const installItems: Item[] = hasJobs && profile?.install ? [item('install', { label: "Lancer l'install", detail: profile.install, icon: 'play', keywords: 'install dependances commande', run: launch(() => api.install(run.id)) })] : [];
+    const commandItems: Item[] = hasJobs && profile ? Object.entries(profile.commands).map(([name, command]) => item(`cmd-${name}`, { label: `Run ${name}`, detail: command, icon: 'play', keywords: 'command', run: launch(async () => api.command(run.id, name, await commandProject(run.id))) })) : [];
+    const installItems: Item[] = hasJobs && profile?.install ? [item('install', { label: 'Run install', detail: profile.install, icon: 'play', keywords: 'install dependencies command', run: launch(() => api.install(run.id)) })] : [];
 
     const merges: Item[] = [];
     const what = mergeTarget(run);
@@ -164,10 +164,10 @@ function runActions(run: Run, profile: Profile | undefined, models: ModelChoice[
             merges.push(
                 item('merge-base', {
                     label: `Merge ${base}`,
-                    detail: `origin/${base} dans ${what}`,
+                    detail: `origin/${base} into ${what}`,
                     icon: 'merge',
                     keywords: 'git merge base',
-                    run: () => startMerge(run, `Merger origin/${base} dans ${what} et la pousser ?`, () => api.mergeBase(run.id), hasJobs),
+                    run: () => startMerge(run, `Merge origin/${base} into ${what} and push it?`, () => api.mergeBase(run.id), hasJobs),
                 }),
             );
         }
@@ -176,10 +176,10 @@ function runActions(run: Run, profile: Profile | undefined, models: ModelChoice[
             merges.push(
                 item('merge-integration', {
                     label: `Merge → ${integration}`,
-                    detail: `${what} dans ${integration}`,
+                    detail: `${what} into ${integration}`,
                     icon: 'merge',
                     keywords: 'git merge integration',
-                    run: () => startMerge(run, `Merger ${what} dans ${integration} et pousser ${integration} ?`, () => api.mergeIntegration(run.id), hasJobs),
+                    run: () => startMerge(run, `Merge ${what} into ${integration} and push ${integration}?`, () => api.mergeIntegration(run.id), hasJobs),
                 }),
             );
         }
@@ -188,10 +188,10 @@ function runActions(run: Run, profile: Profile | undefined, models: ModelChoice[
     const path = run.worktree ?? run.cwd;
     const openItems = APPS.map((app) =>
         item(`open-${app.value}`, {
-            label: `Ouvrir dans ${app.label}`,
+            label: `Open in ${app.label}`,
             detail: path.replace(/^\/Users\/[^/]+/, '~'),
             icon: 'external',
-            keywords: `${app.keywords} dossier worktree`,
+            keywords: `${app.keywords} folder worktree`,
             run: async () => {
                 await api.openIn(path, app.value);
             },
@@ -202,20 +202,20 @@ function runActions(run: Run, profile: Profile | undefined, models: ModelChoice[
     const modelList = run.model && !choices.some((m) => m.value === run.model) ? [{ value: run.model, displayName: run.model, description: '' }, ...choices] : choices;
     const modelItems = modelList.map((model) =>
         item(`model-${model.value}`, {
-            label: `Modèle : ${model.displayName}`,
-            ...(model.value === run.model ? { detail: 'actuel' } : {}),
+            label: `Model: ${model.displayName}`,
+            ...(model.value === run.model ? { detail: 'current' } : {}),
             icon: 'settings',
-            keywords: `modele model changer ${model.value}`,
+            keywords: `model switch change ${model.value}`,
             run: () => send({ type: 'setModel', runId: run.id, model: model.value }),
         }),
     );
     const currentMode = run.permissionMode ?? 'default';
     const modeItems = MODES.map((mode) =>
         item(`mode-${mode.value}`, {
-            label: `Mode de permission : ${mode.label}`,
-            ...(mode.value === currentMode ? { detail: 'actuel' } : {}),
+            label: `Permission mode: ${mode.label}`,
+            ...(mode.value === currentMode ? { detail: 'current' } : {}),
             icon: 'settings',
-            keywords: `permissions changer ${mode.value}`,
+            keywords: `permissions switch change ${mode.value}`,
             run: () => send({ type: 'setPermissionMode', runId: run.id, mode: mode.value }),
         }),
     );
@@ -224,10 +224,10 @@ function runActions(run: Run, profile: Profile | undefined, models: ModelChoice[
     const modelInfo = (models ?? []).find((m) => m.value === run.model);
     const effortItems = effortChoices(modelInfo).map((effort) =>
         item(`effort-${effort}`, {
-            label: `Effort : ${EFFORTS[effort]}`,
-            ...(effort === currentEffort ? { detail: 'actuel' } : {}),
+            label: `Effort: ${EFFORTS[effort]}`,
+            ...(effort === currentEffort ? { detail: 'current' } : {}),
             icon: 'gauge',
-            keywords: `effort reflexion thinking ${effort}`,
+            keywords: `effort reasoning thinking ${effort}`,
             run: () => send({ type: 'setEffort', runId: run.id, effort }),
         }),
     );
@@ -237,9 +237,9 @@ function runActions(run: Run, profile: Profile | undefined, models: ModelChoice[
             ? [
                   item('commit-push', {
                       label: 'Commit & push',
-                      detail: 'message écrit par un petit modèle',
+                      detail: 'message written by a small model',
                       icon: 'commit',
-                      keywords: 'git commit push pousser',
+                      keywords: 'git commit push',
                       run: async () => {
                           await api.commitPush(run.id);
                           setPanel('jobs');
@@ -247,14 +247,14 @@ function runActions(run: Run, profile: Profile | undefined, models: ModelChoice[
                   }),
               ]
             : []),
-        item('compact', { label: 'Compacter la conversation', detail: '/compact', icon: 'history', keywords: 'compact resume contexte tokens', run: () => send({ type: 'prompt', runId: run.id, text: '/compact' }) }),
+        item('compact', { label: 'Compact the conversation', detail: '/compact', icon: 'history', keywords: 'compact summarize context tokens', run: () => send({ type: 'prompt', runId: run.id, text: '/compact' }) }),
         item('clear', {
-            label: 'Nouvelle conversation dans cet onglet',
+            label: 'New conversation in this tab',
             detail: '/clear',
             icon: 'plus',
-            keywords: 'clear reset vider contexte tokens',
+            keywords: 'clear reset empty context tokens',
             run: async () => {
-                if (window.confirm('Repartir d\'une conversation vide dans cet onglet ? (la précédente reste reprenable depuis l\'historique)')) await api.resetRun(run.id);
+                if (window.confirm('Start over with an empty conversation in this tab? (the previous one can still be resumed from history)')) await api.resetRun(run.id);
             },
         }),
     ];
@@ -262,10 +262,10 @@ function runActions(run: Run, profile: Profile | undefined, models: ModelChoice[
     const resume: Item[] = run.sessionId
         ? [
               item('resume', {
-                  label: 'Copier la commande de reprise',
+                  label: 'Copy the resume command',
                   detail: 'claude --resume',
                   icon: 'terminal',
-                  keywords: 'resume reprendre terminal copier session',
+                  keywords: 'resume continue terminal copy session',
                   run: () => navigator.clipboard.writeText(`cd '${run.cwd.replaceAll("'", "'\\''")}' && claude --resume ${run.sessionId}`),
               }),
           ]
@@ -313,10 +313,11 @@ function sessionTitle(session: SessionHistoryItem): string {
 }
 
 const PAGES: Array<{ page: Page; label: string; icon: IconName }> = [
+    { page: 'home', label: 'Home', icon: 'home' },
     { page: 'issues', label: 'Issues', icon: 'issue' },
     { page: 'pulls', label: 'Pull requests', icon: 'pr' },
     { page: 'specs', label: 'Specs', icon: 'spec' },
-    { page: 'repos', label: 'Dépôts et réglages', icon: 'settings' },
+    { page: 'repos', label: 'Repositories and settings', icon: 'settings' },
 ];
 
 /**
@@ -365,7 +366,7 @@ export function CommandPalette(): ReactElement | null {
     const items = useMemo((): Item[] => {
         const tabs: Item[] = orderedRuns(runs, allRepos).map((run) => ({
             id: `run-${run.id}`,
-            group: 'Onglets ouverts',
+            group: 'Open tabs',
             label: run.title,
             detail: `${repoName(run, allRepos)} · ${runMeta(run)} · ${STATE_LABEL[run.state]}`,
             icon: runIcon(run),
@@ -373,11 +374,11 @@ export function CommandPalette(): ReactElement | null {
             run: () => showRun(run.id),
             split: () => openToRight(run.id),
         }));
-        const pages: Item[] = PAGES.map((p) => ({ id: `page-${p.page}`, group: 'Aller à', label: p.label, icon: p.icon, run: () => setPage(p.page) }));
+        const pages: Item[] = PAGES.map((p) => ({ id: `page-${p.page}`, group: 'Go to', label: p.label, icon: p.icon, run: () => setPage(p.page) }));
         const chats: Item[] = repos.map((repo) => ({
             id: `new-${repo.id}`,
-            group: 'Nouveau chat',
-            label: `Nouveau chat dans ${repoLabel(repo)}`,
+            group: 'New chat',
+            label: `New chat in ${repoLabel(repo)}`,
             icon: 'plus',
             keywords: repo.path,
             run: async () => {
@@ -387,12 +388,12 @@ export function CommandPalette(): ReactElement | null {
             },
         }));
         const intents: Item[] = [
-            { id: 'new-investigation', group: 'Nouveau chat', label: 'Nouvelle investigation…', detail: 'prod ou prelive, lecture seule, rapport', icon: 'investigate', keywords: 'logs incident prelive prod bug', run: () => openNewIntent({ intent: 'investigation' }) },
-            { id: 'new-question', group: 'Nouveau chat', label: 'Nouvelle question sur le code…', detail: 'lecture seule, effort bas', icon: 'question', keywords: 'comprendre explorer', run: () => openNewIntent({ intent: 'question' }) },
+            { id: 'new-investigation', group: 'New chat', label: 'New investigation…', detail: 'prod or prelive, read-only, report', icon: 'investigate', keywords: 'logs incident prelive prod bug investigate', run: () => openNewIntent({ intent: 'investigation' }) },
+            { id: 'new-question', group: 'New chat', label: 'New question about the code…', detail: 'read-only, low effort', icon: 'question', keywords: 'understand explore ask', run: () => openNewIntent({ intent: 'question' }) },
         ];
         const history: Item[] = sessions.map(({ repo, session }) => ({
             id: `session-${repo.id}-${session.sessionId}`,
-            group: 'Reprendre une session',
+            group: 'Resume a session',
             label: sessionTitle(session),
             detail: `${repoLabel(repo, false)}${session.gitBranch ? ` · ${session.gitBranch}` : ''} · ${timeAgo(session.lastModified)}`,
             icon: 'history',
@@ -408,9 +409,9 @@ export function CommandPalette(): ReactElement | null {
             },
         }));
         const actions: Item[] = [
-            { id: 'rail', group: 'Interface', label: 'Replier / déplier le rail', detail: `${MOD}B`, icon: 'sidebar', run: toggleRail },
-            { id: 'keys', group: 'Interface', label: 'Raccourcis clavier', detail: '?', icon: 'keyboard', run: () => setShortcuts(true) },
-            { id: 'usage', group: 'Interface', label: 'Relire la consommation du compte', icon: 'gauge', run: () => send({ type: 'refreshAccount' }) },
+            { id: 'rail', group: 'Interface', label: 'Collapse / expand the rail', detail: `${MOD}B`, icon: 'sidebar', run: toggleRail },
+            { id: 'keys', group: 'Interface', label: 'Keyboard shortcuts', detail: '?', icon: 'keyboard', run: () => setShortcuts(true) },
+            { id: 'usage', group: 'Interface', label: 'Refresh account usage', icon: 'gauge', run: () => send({ type: 'refreshAccount' }) },
         ];
 
         // Actions de l'onglet affiché, en tête ; sans recherche, seulement les plus utiles.
@@ -472,22 +473,22 @@ export function CommandPalette(): ReactElement | null {
     let lastGroup = '';
     return (
         <div className="palette-backdrop" onMouseDown={() => setPalette(false)}>
-            <div className="palette" role="dialog" aria-label="Palette de commandes" onMouseDown={(e) => e.stopPropagation()} onKeyDown={onKeyDown}>
+            <div className="palette" role="dialog" aria-label="Command palette" onMouseDown={(e) => e.stopPropagation()} onKeyDown={onKeyDown}>
                 <div className="palette-input">
                     <Icon name="search" />
                     <input
                         ref={input}
                         value={query}
                         onChange={(e) => setQuery(e.target.value)}
-                        placeholder="Action, onglet, page, dépôt, ancienne session…"
-                        aria-label="Rechercher"
+                        placeholder="Action, tab, page, repository, past session…"
+                        aria-label="Search"
                         aria-controls="palette-list"
                         aria-activedescendant={items[cursor] ? `palette-${items[cursor].id}` : undefined}
                     />
-                    <kbd>Échap</kbd>
+                    <kbd>Esc</kbd>
                 </div>
                 <div className="palette-list" id="palette-list" role="listbox" ref={list}>
-                    {items.length === 0 && <div className="muted palette-empty">Rien ne correspond à « {query} ».</div>}
+                    {items.length === 0 && <div className="muted palette-empty">Nothing matches “{query}”.</div>}
                     {items.map((item, i) => {
                         const head = item.group !== lastGroup ? item.group : null;
                         lastGroup = item.group;
@@ -514,17 +515,17 @@ export function CommandPalette(): ReactElement | null {
                 <div className="palette-foot muted">
                     <span>
                         <kbd>↑</kbd>
-                        <kbd>↓</kbd> naviguer
+                        <kbd>↓</kbd> navigate
                     </span>
                     <span>
-                        <kbd>↵</kbd> ouvrir
+                        <kbd>↵</kbd> open
                     </span>
                     <span>
                         <kbd>{MOD}</kbd>
-                        <kbd>↵</kbd> ouvrir à côté
+                        <kbd>↵</kbd> open alongside
                     </span>
                     <span>
-                        <kbd>Échap</kbd> fermer
+                        <kbd>Esc</kbd> close
                     </span>
                 </div>
             </div>

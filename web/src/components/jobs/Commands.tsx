@@ -6,6 +6,7 @@ import { useResolveMerge } from '../MergeIntegration';
 import { Icon } from '../Icon';
 import { Menu, MenuLabel, MenuSeparator } from '../Menu';
 import type { JobInfo, Run } from '../../../../shared/protocol';
+import { retryAction, useRetry } from '../ErrorBox';
 
 // ---------------------------------------------------------------------------------------------
 // Petits stockages locaux (projet choisi par onglet, dernières commandes tapées par dépôt)
@@ -33,7 +34,7 @@ const RECENT_MAX = 15;
 function duration(job: JobInfo): string {
     const end = job.endedAt ? new Date(job.endedAt).getTime() : Date.now();
     const seconds = Math.round((end - new Date(job.startedAt).getTime()) / 1000);
-    return seconds < 60 ? `${seconds} s` : `${Math.floor(seconds / 60)} min ${String(seconds % 60).padStart(2, '0')}`;
+    return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, '0')}s`;
 }
 
 /** Projets du worktree de l'onglet, et celui où lancer les commandes (retenu par onglet, sinon celui que la branche touche le plus). */
@@ -56,8 +57,8 @@ function useProject(run: Run): { info: ProjectsInfo | undefined; project: string
 }
 
 function ProjectSelect({ info, project, onChange, onReload }: { info: ProjectsInfo | undefined; project: string; onChange: (p: string) => void; onReload: () => void }): ReactElement {
-    if (!info) return <span className="muted small-text">projets…</span>;
-    if (info.projects.length <= 1) return <span className="muted small-text" title="Pas de workspaces : les commandes tournent à la racine du dossier">racine</span>;
+    if (!info) return <span className="muted small-text">projects…</span>;
+    if (info.projects.length <= 1) return <span className="muted small-text" title="No workspaces: commands run at the folder root">root</span>;
     const touched = info.touched.filter((t) => t.path !== '.');
     const others = info.projects.filter((p) => p !== '.' && !touched.some((t) => t.path === p));
     return (
@@ -66,10 +67,10 @@ function ProjectSelect({ info, project, onChange, onReload }: { info: ProjectsIn
             value={project}
             onChange={(e) => onChange(e.target.value)}
             onFocus={onReload}
-            title={`Dossier où lancer les commandes (lint, tests, typecheck, commande libre).\nProposé : ${info.suggested}, le projet le plus touché par la branche.`}
+            title={`Folder where commands run (lint, tests, typecheck, custom command).\nSuggested: ${info.suggested}, the project the branch touches most.`}
         >
             {touched.length > 0 && (
-                <optgroup label="Touchés par la branche (nb de fichiers)">
+                <optgroup label="Touched by the branch (file count)">
                     {touched.map((t) => (
                         <option key={t.path} value={t.path}>
                             {t.path} · {t.files}
@@ -77,10 +78,10 @@ function ProjectSelect({ info, project, onChange, onReload }: { info: ProjectsIn
                     ))}
                 </optgroup>
             )}
-            <optgroup label="Racine">
-                <option value=".">. (tout le dépôt)</option>
+            <optgroup label="Root">
+                <option value=".">. (whole repository)</option>
             </optgroup>
-            <optgroup label="Autres projets">
+            <optgroup label="Other projects">
                 {others.map((p) => (
                     <option key={p} value={p}>
                         {p}
@@ -116,22 +117,22 @@ function CustomCommand({ repoId, project, onRun }: { repoId: number | null; proj
                     run(text);
                 }}
             >
-                <input className="mono" value={text} onChange={(e) => setText(e.target.value)} placeholder="yarn test src/foo.test.ts" aria-label="Commande libre" />
+                <input className="mono" value={text} onChange={(e) => setText(e.target.value)} placeholder="yarn test src/foo.test.ts" aria-label="Custom command" />
                 <button className="primary small" type="submit" disabled={!text.trim()}>
-                    Lancer
+                    Run
                 </button>
             </form>
             <div className="muted command-where">
-                dans <span className="mono">{project === '.' ? 'la racine du dossier' : project}</span> (zsh -lc)
+                in <span className="mono">{project === '.' ? 'the folder root' : project}</span> (zsh -lc)
             </div>
             {recent.length > 0 && (
                 <div className="command-recent">
                     {recent.map((c) => (
                         <div key={c} className="command-recent-row">
-                            <button className="link mono" onClick={() => run(c)} title="Relancer">
+                            <button className="link mono" onClick={() => run(c)} title="Run again">
                                 {c}
                             </button>
-                            <button className="link muted" data-keep-open="1" onClick={() => setText(c)} title="Modifier avant de lancer" aria-label={`Modifier ${c}`}>
+                            <button className="link muted" data-keep-open="1" onClick={() => setText(c)} title="Edit before running" aria-label={`Edit ${c}`}>
                                 ✎
                             </button>
                         </div>
@@ -149,7 +150,7 @@ export function LogsLabel({ jobs }: { jobs: JobInfo[] }): ReactElement {
     return (
         <>
             Logs{jobs.length ? ` ${jobs.length}` : ''}
-            {running ? <span className="dot dot-running inline-dot" /> : failed ? <span className="dot dot-error inline-dot" title="Dernière commande en échec" /> : null}
+            {running ? <span className="dot dot-running inline-dot" /> : failed ? <span className="dot dot-error inline-dot" title="Last command failed" /> : null}
         </>
     );
 }
@@ -163,12 +164,13 @@ export function CommandsMenu({ run, jobs, onShowJobs }: { run: Run; jobs: JobInf
     const [profile, setProfile] = useState<Profile | undefined>();
     const { info, project, setProject, reload } = useProject(run);
 
+    const [attempt, retry] = useRetry();
     useEffect(() => {
         if (run.repoId === null) return;
         api.profile(run.repoId)
             .then((r) => setProfile(r.profile))
-            .catch((e: unknown) => notify(String(e), run.id));
-    }, [run.repoId, run.id, notify]);
+            .catch((e: unknown) => notify(String(e), { runId: run.id, action: retryAction(retry) }));
+    }, [run.repoId, run.id, notify, attempt, retry]);
 
     const launch = async (action: () => Promise<JobInfo>): Promise<void> => {
         onShowJobs(true);
@@ -179,16 +181,16 @@ export function CommandsMenu({ run, jobs, onShowJobs }: { run: Run; jobs: JobInf
         }
     };
 
-    const where = project === '.' ? '' : ` (dans ${project})`;
+    const where = project === '.' ? '' : ` (in ${project})`;
     const running = jobs.some((j) => j.status === 'running');
 
     return (
-        <Menu label="Commandes" icon="terminal" title="Lint, tests, install ou commande libre dans le worktree" badge={running ? <span className="dot dot-running" title="Commande en cours" /> : undefined} className="commands-menu">
-            <MenuLabel>Projet</MenuLabel>
+        <Menu label="Commands" icon="terminal" title="Lint, tests, install or a custom command in the worktree" badge={running ? <span className="dot dot-running" title="Command running" /> : undefined} className="commands-menu">
+            <MenuLabel>Project</MenuLabel>
             <div className="menu-row">
                 <ProjectSelect info={info} project={project} onChange={setProject} onReload={reload} />
             </div>
-            <MenuLabel>Lancer</MenuLabel>
+            <MenuLabel>Run</MenuLabel>
             {Object.entries(profile?.commands ?? {}).map(([name, command]) => (
                 <button key={name} role="menuitem" onClick={() => void launch(() => api.command(run.id, name, project))} title={`${command}${where}`}>
                     <Icon name="play" size={12} /> {name}
@@ -196,13 +198,13 @@ export function CommandsMenu({ run, jobs, onShowJobs }: { run: Run; jobs: JobInf
                 </button>
             ))}
             {profile?.install && (
-                <button role="menuitem" onClick={() => void launch(() => api.install(run.id))} title={`${profile.install} (à la racine du dossier)`}>
+                <button role="menuitem" onClick={() => void launch(() => api.install(run.id))} title={`${profile.install} (at the folder root)`}>
                     <Icon name="play" size={12} /> Install
                     <span className="menu-hint mono">{profile.install}</span>
                 </button>
             )}
             <MenuSeparator />
-            <MenuLabel>Commande libre</MenuLabel>
+            <MenuLabel>Custom command</MenuLabel>
             <CustomCommand repoId={run.repoId} project={project} onRun={(command) => void launch(() => api.exec(run.id, command, project))} />
         </Menu>
     );
@@ -255,7 +257,7 @@ export function JobsPanel({ run, jobs }: { run: Run; jobs: JobInfo[] }): ReactEl
         }
     };
 
-    if (ordered.length === 0) return <div className="muted pad">Aucune commande lancée dans cet onglet. Choisis un projet puis lance Lint, Tests, Install ou une commande libre.</div>;
+    if (ordered.length === 0) return <div className="muted pad">No command run in this tab yet. Pick a project, then run Lint, Tests, Install or a custom command.</div>;
     return (
         <div className="jobs">
             {ordered.map((job) => (
@@ -266,24 +268,29 @@ export function JobsPanel({ run, jobs }: { run: Run; jobs: JobInfo[] }): ReactEl
                         {job.dir && <span className="job-dir mono">{job.dir}</span>}
                         <span className="spacer" />
                         <span className="muted">
-                            {job.status === 'running' ? 'en cours' : job.status === 'ok' ? 'ok' : `échec (${job.code})`} · {duration(job)}
+                            {job.status === 'running' ? 'running' : job.status === 'ok' ? 'ok' : `failed (${job.code})`} · {duration(job)}
                         </span>
                     </summary>
                     <div className="job-actions">
                         {job.status === 'running' && (
-                            <button className="small danger" onClick={() => void stop(job)} title="Arrête la commande et ce qu'elle a lancé">
-                                ■ Arrêter
+                            <button className="small danger" onClick={() => void stop(job)} title="Stops the command and everything it started">
+                                ■ Stop
                             </button>
                         )}
-                        <button className="small" disabled={job.status === 'running' || run.state === 'closed'} onClick={() => void sendToChat(job)} title="Envoie à la session la fin de la sortie (40 dernières lignes) et le chemin du log complet, qu'elle ne lit que si besoin">
-                            Envoyer au chat
+                        <button className="small" disabled={job.status === 'running' || run.state === 'closed'} onClick={() => void sendToChat(job)} title="Sends the session the end of the output (last 40 lines) and the path to the full log, which it reads only if needed">
+                            Send to chat
                         </button>
-                        <button className="small" onClick={() => setFull(job.id)} title="Afficher la sortie en grand">
-                            ⤢ Plein écran
+                        <button className="small" onClick={() => setFull(job.id)} title="Show the output full screen">
+                            ⤢ Full screen
                         </button>
                         {job.status === 'failed' && / → /.test(job.name) && job.name.startsWith('Merge ') && (
-                            <button className="small" onClick={() => void resolve(job)}>
-                                Résoudre les conflits dans un chat
+                            <button className="small" onClick={() => void resolve(job)} title="In this chat if the merge ran in this tab's worktree, otherwise by an agent in the background (its log appears here)">
+                                Resolve conflicts
+                            </button>
+                        )}
+                        {job.status === 'failed' && job.name.startsWith('Resolve conflicts ') && (
+                            <button className="small" onClick={() => void resolve(job, true)} title="Opens a chat in the merge worktree, which is still in the middle of the merge">
+                                Continue in a chat
                             </button>
                         )}
                     </div>
@@ -297,7 +304,7 @@ export function JobsPanel({ run, jobs }: { run: Run; jobs: JobInfo[] }): ReactEl
                             <span className="mono">
                                 {fullJob.name}
                                 {fullJob.dir && <span className="muted"> · {fullJob.dir}</span>}
-                                <span className="muted"> · {fullJob.status === 'running' ? 'en cours' : fullJob.status === 'ok' ? 'ok' : `échec (${fullJob.code})`}</span>
+                                <span className="muted"> · {fullJob.status === 'running' ? 'running' : fullJob.status === 'ok' ? 'ok' : `failed (${fullJob.code})`}</span>
                             </span>
                             <button className="small" onClick={() => setFull(null)}>
                                 ×

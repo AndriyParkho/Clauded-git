@@ -7,10 +7,10 @@ type Limits = NonNullable<SDKControlGetUsageResponse['rate_limits']>;
 type RawWindow = { utilization: number | null; resets_at: string | null } | null | undefined;
 
 const LABELS: Record<string, string> = {
-    five_hour: '5 h',
-    seven_day: '7 j',
-    seven_day_opus: '7 j Opus',
-    seven_day_sonnet: '7 j Sonnet',
+    five_hour: '5h',
+    seven_day: '7d',
+    seven_day_opus: '7d Opus',
+    seven_day_sonnet: '7d Sonnet',
 };
 
 /** Délai max d'une lecture : le CLI doit démarrer puis appeler l'API claude.ai. */
@@ -18,7 +18,7 @@ const TIMEOUT_MS = 30_000;
 
 function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
     return new Promise((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error(`pas de réponse après ${ms / 1000} s`)), ms);
+        const timer = setTimeout(() => reject(new Error(`no response after ${ms / 1000}s`)), ms);
         promise.then(
             (value) => {
                 clearTimeout(timer);
@@ -41,7 +41,7 @@ function toWindows(limits: Limits): RateWindow[] {
     add(LABELS.seven_day!, limits.seven_day);
     add(LABELS.seven_day_opus!, limits.seven_day_opus);
     add(LABELS.seven_day_sonnet!, limits.seven_day_sonnet);
-    for (const scoped of limits.model_scoped ?? []) add(`7 j ${scoped.display_name}`, scoped);
+    for (const scoped of limits.model_scoped ?? []) add(`7d ${scoped.display_name}`, scoped);
     return windows;
 }
 
@@ -71,7 +71,7 @@ export async function probeUsage(): Promise<AccountUsage> {
     const queue = new PromptQueue();
     const q = query({
         prompt: queue,
-        options: { cwd: homedir(), settingSources: [], mcpServers: {}, env: { ...process.env, CLAUDECODE: undefined } },
+        options: { cwd: homedir(), persistSession: false, settingSources: [], mcpServers: {}, env: { ...process.env, CLAUDECODE: undefined } },
     });
     // Le flux doit être consommé pour que le CLI réponde aux requêtes de contrôle.
     const drain = (async () => {

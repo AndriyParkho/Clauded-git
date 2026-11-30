@@ -11,7 +11,7 @@ import type { Run } from '../../../shared/protocol';
 /** Type MIME des onglets glissés depuis le rail. */
 export const RUN_DRAG = 'application/x-clauded-run';
 
-const PAGE_TITLES: Record<Page, string> = { chat: 'Onglet', issues: 'Issues', pulls: 'Pull requests', specs: 'Specs', repos: 'Dépôts' };
+const PAGE_TITLES: Record<Page, string> = { home: 'Home', chat: 'Tab', issues: 'Issues', pulls: 'Pull requests', specs: 'Specs', repos: 'Settings' };
 const MIN_PANE = 320;
 
 /** Onglet affiché dans un volet secondaire : rejoué depuis le serveur à la première ouverture. */
@@ -41,11 +41,11 @@ function PaneBar({ index, run, page, count }: { index: number; run: Run | undefi
             )}
             <span className="spacer" />
             {count > 1 && (
-                <button className="icon-button" onClick={() => keepOnlyPane(index)} title="Garder ce volet seul" aria-label="Garder ce volet seul">
+                <button className="icon-button" onClick={() => keepOnlyPane(index)} title="Keep only this pane" aria-label="Keep only this pane">
                     <Icon name="maximize" size={13} />
                 </button>
             )}
-            <button className="icon-button" onClick={() => closePane(index)} title="Fermer le volet (l'onglet reste dans le rail)" aria-label="Fermer le volet">
+            <button className="icon-button" onClick={() => closePane(index)} title="Close the pane (the tab stays in the rail)" aria-label="Close the pane">
                 <Icon name="x" size={13} />
             </button>
         </div>
@@ -95,7 +95,7 @@ function Pane({ index, ratio, count, children, run, page }: { index: number; rat
             <div className="pane-body">{children}</div>
             {drop && (
                 <div className={`drop-zone ${drop}`} aria-hidden="true">
-                    <span>{drop === 'right' ? 'Ouvrir à droite' : 'Ouvrir ici'}</span>
+                    <span>{drop === 'right' ? 'Open on the right' : 'Open here'}</span>
                 </div>
             )}
         </section>
@@ -123,9 +123,9 @@ function PaneSplitter({ index, container }: { index: number; container: React.Re
             className="pane-splitter"
             role="separator"
             aria-orientation="vertical"
-            aria-label="Frontière entre deux volets"
+            aria-label="Divider between two panes"
             tabIndex={0}
-            title="Glisser pour redimensionner les volets, double-clic pour les égaliser"
+            title="Drag to resize the panes, double-click to equalize them"
             onPointerDown={(e) => {
                 if (e.button !== 0) return;
                 e.preventDefault();

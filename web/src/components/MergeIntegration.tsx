@@ -35,19 +35,28 @@ export function useIntegrationBranch(repoId: number | null): string | null {
     return useProfileBranches(repoId)?.integration ?? null;
 }
 
-/** Ouvre l'onglet de résolution des conflits d'un merge dans develop qui a échoué. */
-export function useResolveMerge(): (job: JobInfo) => Promise<void> {
+/**
+ * Lance la résolution des conflits d'un merge qui a échoué : dans le chat de l'onglet du merge, en
+ * arrière-plan (le job de l'agent est rendu), ou dans un nouveau chat (`chat`).
+ */
+export function useResolveMerge(): (job: JobInfo, chat?: boolean) => Promise<JobInfo | undefined> {
     const notify = useStore((s) => s.notify);
     const upsertRun = useStore((s) => s.upsertRun);
     const setActive = useStore((s) => s.setActive);
-    return async (job) => {
+    return async (job, chat = false) => {
         try {
-            const run = await api.resolveMerge(job.id);
-            upsertRun(run);
-            setActive(run.id);
+            const result = await api.resolveMerge(job.id, chat);
+            if (result.job) {
+                const started = result.job;
+                useStore.setState((s) => ({ jobs: { ...s.jobs, [started.id]: s.jobs[started.id] ?? started } }));
+                return started;
+            }
+            upsertRun(result.run);
+            setActive(result.run.id);
         } catch (error) {
             notify(String(error));
         }
+        return undefined;
     };
 }
 
@@ -70,23 +79,33 @@ function MergeButton({ label, confirm, title, done, start, disabled }: MergeButt
     const [jobId, setJobId] = useState<string | undefined>();
     const [starting, setStarting] = useState(false);
     const [showOutput, setShowOutput] = useState(false);
-    const job = useStore((s) => (jobId ? s.jobs[jobId] : undefined));
-    const running = starting || job?.status === 'running';
+    const [resolutionId, setResolutionId] = useState<string | undefined>();
+    const merge = useStore((s) => (jobId ? s.jobs[jobId] : undefined));
+    const resolution = useStore((s) => (resolutionId ? s.jobs[resolutionId] : undefined));
+    // Le job affiché : la résolution en arrière-plan dès qu'il y en a une, sinon le merge.
+    const job = resolution ?? merge;
+    const running = starting || merge?.status === 'running' || resolution?.status === 'running';
 
     // Fin du merge lancé ici : signalée une fois par job, le menu Git a pu être refermé entre-temps.
     const reported = useRef<string | undefined>(undefined);
     useEffect(() => {
         if (!job || job.status === 'running' || reported.current === job.id) return;
         reported.current = job.id;
-        const action = { label: 'Voir la sortie', run: () => setShowOutput(true) };
-        if (job.status === 'ok') notify(`✓ ${done}`, { kind: 'success', action });
-        else notify(`Échec du merge : ${job.name}`, { kind: 'error', action });
-    }, [job, done, notify]);
+        const action = { label: 'Show output', run: () => setShowOutput(true) };
+        if (job.status === 'ok') notify(resolution ? `✓ Conflicts resolved, ${done}` : `✓ ${done}`, { kind: 'success', action });
+        else notify(resolution ? 'Conflicts not resolved: open them in a chat' : `Merge failed: ${job.name}`, { kind: 'error', action });
+    }, [job, resolution, done, notify]);
+
+    const startResolution = async (failed: JobInfo, chat: boolean): Promise<void> => {
+        const started = await resolve(failed, chat);
+        if (started) setResolutionId(started.id);
+    };
 
     const run = async (): Promise<void> => {
         if (!window.confirm(confirm)) return;
         setStarting(true);
         setShowOutput(false);
+        setResolutionId(undefined);
         try {
             const started = await start();
             useStore.setState((s) => ({ jobs: { ...s.jobs, [started.id]: s.jobs[started.id] ?? started } }));
@@ -101,16 +120,26 @@ function MergeButton({ label, confirm, title, done, start, disabled }: MergeButt
     return (
         <span className="merge-integration">
             <button disabled={disabled || running} onClick={() => void run()} title={title}>
-                {running ? `${label}…` : label}
+                {resolution?.status === 'running' ? 'Resolving conflicts…' : running ? `${label}…` : label}
             </button>
+            {resolution?.status === 'running' && (
+                <button className="link" onClick={() => setShowOutput(true)} title="Show what the agent is doing">
+                    output
+                </button>
+            )}
             {job && job.status !== 'running' && (
                 <>
-                    <button className={`link ${job.status === 'ok' ? 'ok' : 'error'}`} onClick={() => setShowOutput(true)} title="Voir la sortie des commandes">
-                        {job.status === 'ok' ? `✓ ${done}` : '✗ échec du merge'}
+                    <button className={`link ${job.status === 'ok' ? 'ok' : 'error'}`} onClick={() => setShowOutput(true)} title="Show the output">
+                        {job.status === 'ok' ? `✓ ${done}` : resolution ? '✗ conflicts not resolved' : '✗ merge failed'}
                     </button>
-                    {job.status === 'failed' && (
-                        <button className="small" onClick={() => void resolve(job)} title="Confie la résolution des conflits à Claude, dans le worktree du merge">
-                            Résoudre les conflits
+                    {job.status === 'failed' && !resolution && (
+                        <button className="small" onClick={() => void startResolution(job, false)} title="An agent resolves the conflicts in the background, in the merge worktree, then pushes (in the tab's own chat if the merge ran in its worktree)">
+                            Resolve conflicts
+                        </button>
+                    )}
+                    {job.status === 'failed' && resolution && (
+                        <button className="small" onClick={() => void startResolution(job, true)} title="Opens a chat in the merge worktree, which is still in the middle of the merge">
+                            Open in a chat
                         </button>
                     )}
                 </>
@@ -148,9 +177,9 @@ export function MergeIntegrationButton({ repoId, start, what, disabled }: Props)
     return (
         <MergeButton
             label={`Merge → ${integration}`}
-            confirm={`Merger ${what} dans ${integration} et pousser ${integration} ?`}
-            title={`Merge ${what} dans ${integration}, puis push de ${integration}`}
-            done={`mergé dans ${integration}`}
+            confirm={`Merge ${what} into ${integration} and push ${integration}?`}
+            title={`Merge ${what} into ${integration}, then push ${integration}`}
+            done={`merged into ${integration}`}
             start={start}
             disabled={disabled}
         />
@@ -181,10 +210,10 @@ export function GitMenu({ repoId, base, what, mergeBase, mergeIntegration, disab
         for (const job of Object.values(s.jobs)) if (job.runId === runId && job.name.startsWith('Merge') && (!found || job.startedAt > found.startedAt)) found = job;
         return found?.status;
     });
-    const badge = last === 'running' ? <span className="dot dot-running" title="Merge en cours" /> : last === 'failed' ? <span className="dot dot-error" title="Dernier merge en échec" /> : undefined;
+    const badge = last === 'running' ? <span className="dot dot-running" title="Merge running" /> : last === 'failed' ? <span className="dot dot-error" title="Last merge failed" /> : undefined;
     return (
-        <Menu label="Git" icon="merge" title={`Merges de ${what}`} keepMounted closeOnClick={false} badge={badge} small={small ?? false}>
-            <MenuLabel>Merger</MenuLabel>
+        <Menu label="Git" icon="merge" title={`Merges of ${what}`} keepMounted closeOnClick={false} badge={badge} small={small ?? false}>
+            <MenuLabel>Merge</MenuLabel>
             <MergeBaseButton repoId={repoId} base={base} what={what} start={mergeBase} disabled={disabled ?? false} />
             <MergeIntegrationButton repoId={repoId} what={what} start={mergeIntegration} disabled={disabled ?? false} />
         </Menu>
@@ -202,9 +231,9 @@ export function MergeBaseButton({ repoId, base, start, what, disabled }: Props &
     return (
         <MergeButton
             label={`Merge ${branch}`}
-            confirm={`Merger origin/${branch} dans ${what} et la pousser ?`}
-            title={`git fetch && git merge origin/${branch} dans ${what}, puis push`}
-            done={`${branch} mergée`}
+            confirm={`Merge origin/${branch} into ${what} and push it?`}
+            title={`git fetch && git merge origin/${branch} into ${what}, then push`}
+            done={`${branch} merged`}
             start={start}
             disabled={disabled}
         />

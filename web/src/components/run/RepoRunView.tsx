@@ -1,14 +1,13 @@
 import type { ReactElement } from 'react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, ApiError, type Profile } from '../../api';
 import { reviewKey, useStore, type Panel } from '../../store';
+import { useCached } from '../../cache';
 import { ChatView } from '../chat/ChatView';
 import { IssueBody } from '../issues/IssueBody';
-import { DiffBrowser, DiffSummary } from '../DiffView';
 import { CommandsMenu, JobsPanel, LogsLabel } from '../jobs/Commands';
 import { GitMenu } from '../MergeIntegration';
 import { ViewSwitch, type ViewOption } from '../ViewSwitch';
-import { parseDiff } from '../../../../shared/diff';
 import { BrunoButton } from '../BrunoButton';
 import { OpenMenu } from '../OpenMenu';
 import { Icon } from '../Icon';
@@ -16,10 +15,12 @@ import { PullInfo } from '../pulls/PullInfo';
 import { ReviewPanel } from '../pulls/ReviewPanel';
 import { ReviewSkillSelect } from '../pulls/ReviewSkillSelect';
 import { Markdown } from '../Markdown';
-import { withProgress } from '../Progress';
+import { useBusy, withProgress } from '../Progress';
 import { send } from '../../ws';
 import { showRun } from '../../ui';
 import type { InvestigationReport, JobInfo, PullDetail, Run, SlashCommandInfo, WorktreeInfo } from '../../../../shared/protocol';
+import { isImplementation } from '../../../../shared/protocol';
+import { retryAction } from '../ErrorBox';
 
 // Références stables : `?? []` dans un sélecteur zustand recrée un tableau à chaque lecture et boucle.
 const NO_JOBS: JobInfo[] = [];
@@ -27,38 +28,6 @@ const NO_COMMANDS: SlashCommandInfo[] = [];
 
 /** Nom du job lancé par le bouton « Commit & push » (voir server/commit.ts). */
 const COMMIT_JOB = 'Commit & push';
-
-function DiffPanel({ run, base }: { run: Run; base: string }): ReactElement {
-    const [diff, setDiff] = useState<{ stat: string; patch: string } | undefined>();
-    const [error, setError] = useState<string | undefined>();
-    const load = useCallback(() => {
-        setError(undefined);
-        api.diff(run.id)
-            .then(setDiff)
-            .catch((e: unknown) => setError(String(e)));
-    }, [run.id]);
-    useEffect(load, [load, run.state]);
-    // Reparsé seulement quand le diff change, pas à chaque rendu de l'onglet.
-    const files = useMemo(() => (diff?.patch.trim() ? parseDiff(diff.patch) : []), [diff]);
-    if (error) return <div className="error pad">{error}</div>;
-    if (!diff) return <div className="muted pad">chargement du diff…</div>;
-    if (!diff.patch.trim()) return <div className="muted pad">Aucun commit par rapport à origin/{base} (les modifications non commitées n'apparaissent pas ici).</div>;
-    return (
-        <div className="review">
-            <div className="review-head diff-head">
-                <span className="muted">
-                    Commits par rapport à <span className="mono">origin/{base}</span>
-                </span>
-                <span className="spacer" />
-                <DiffSummary files={files} />
-                <button className="small" onClick={load} title="Recharger le diff">
-                    ↻
-                </button>
-            </div>
-            <DiffBrowser files={files} />
-        </div>
-    );
-}
 
 /** État de la branche du dossier, puis sa PR : checks, reviews, commentaires, envoi des commentaires non résolus au chat. */
 function BranchPanel({ run, info, pull, pullError, onRefresh, onOpenIssue }: { run: Run; info: WorktreeInfo | undefined; pull: PullDetail | null | undefined; pullError: string | undefined; onRefresh: () => void; onOpenIssue: (n: number) => void }): ReactElement {
@@ -68,7 +37,7 @@ function BranchPanel({ run, info, pull, pullError, onRefresh, onOpenIssue }: { r
         setSending(true);
         try {
             const { sent } = await api.sendReviewComments(run.id);
-            if (sent === 0) notify('Aucun commentaire de review non résolu.', { kind: 'info', runId: run.id });
+            if (sent === 0) notify('No unresolved review comments.', { kind: 'info', runId: run.id });
         } catch (error) {
             notify(String(error), run.id);
         } finally {
@@ -80,33 +49,33 @@ function BranchPanel({ run, info, pull, pullError, onRefresh, onOpenIssue }: { r
         <div className="pad pr-panel">
             <div className="form-row">
                 <button className="small" onClick={onRefresh}>
-                    ↻ rafraîchir
+                    ↻ refresh
                 </button>
             </div>
-            {!info && <div className="muted">chargement…</div>}
+            {!info && <div className="muted">loading…</div>}
             {info && (
                 <>
                     <div className="mono">
-                        {info.branch ?? '(détachée)'} · {info.dirty ? `${info.changedFiles} fichiers modifiés non commités` : 'propre'}
-                        {info.hasUpstream ? ` · ↑${info.ahead} ↓${info.behind}` : ' · pas poussée'}
+                        {info.branch ?? '(detached)'} · {info.dirty ? `${info.changedFiles} uncommitted changed file${info.changedFiles !== 1 ? 's' : ''}` : 'clean'}
+                        {info.hasUpstream ? ` · ↑${info.ahead} ↓${info.behind}` : ' · not pushed'}
                     </div>
-                    {info.conflicted.length > 0 && <div className="error">Conflits : {info.conflicted.join(', ')}</div>}
+                    {info.conflicted.length > 0 && <div className="error">Conflicts: {info.conflicted.join(', ')}</div>}
                 </>
             )}
             {pullError ? (
                 <div className="error">{pullError}</div>
             ) : pull === undefined ? (
-                info && <div className="muted">chargement de la PR…</div>
+                info && <div className="muted">loading PR…</div>
             ) : pull === null ? (
-                <div className="muted">{run.type === 'implement' ? `Pas encore de PR pour ${run.branch ?? 'la branche'}. Claude l'ouvre à la fin de l'implémentation ; sinon demande-lui dans le chat.` : 'Pas de PR pour cette branche.'}</div>
+                <div className="muted">{run.type === 'implement' ? `No PR for ${run.branch ?? 'the branch'} yet. Claude opens it at the end of the implementation; otherwise ask it in the chat.` : 'No PR for this branch.'}</div>
             ) : (
                 <PullInfo
                     pull={pull}
                     repoId={run.repoId ?? 0}
                     onOpenIssue={onOpenIssue}
                     actions={
-                        <button className="small" disabled={sending || open === 0 || run.state === 'running'} onClick={() => void sendComments()} title="Envoie les commentaires de review non résolus à la session, qui les traite">
-                            Envoyer les commentaires au chat ({open})
+                        <button className="small" disabled={sending || open === 0 || run.state === 'running'} onClick={() => void sendComments()} title="Sends the unresolved review comments to the session, which addresses them">
+                            Send comments to chat ({open})
                         </button>
                     }
                 />
@@ -135,7 +104,7 @@ function CommitPushButton({ run, info, jobs, onShowJobs }: { run: Run; info: Wor
             onShowJobs();
         } catch (error) {
             if (error instanceof ApiError && error.protectedBranch && !allowProtected) {
-                if (window.confirm(`La branche courante est ${error.protectedBranch}. Commiter et pousser directement dessus ?`)) await start(true);
+                if (window.confirm(`The current branch is ${error.protectedBranch}. Commit and push directly to it?`)) await start(true);
             } else notify(String(error), run.id);
         } finally {
             setStarting(false);
@@ -144,17 +113,17 @@ function CommitPushButton({ run, info, jobs, onShowJobs }: { run: Run; info: Wor
 
     const label = info.dirty ? `Commit & push${info.changedFiles ? ` (${info.changedFiles})` : ''}` : info.hasUpstream ? `Push (↑${info.ahead})` : 'Push';
     const title = info.dirty
-        ? `Commit des ${info.changedFiles} fichiers modifiés (message écrit par un petit modèle, sans passer par la session) puis push de ${info.branch}`
-        : `Pousse ${info.branch}${info.hasUpstream ? '' : ' (première fois, avec -u)'}`;
+        ? `Commits the ${info.changedFiles} changed file${info.changedFiles !== 1 ? 's' : ''} (message written by a small model, without going through the session), then pushes ${info.branch}`
+        : `Pushes ${info.branch}${info.hasUpstream ? '' : ' (first time, with -u)'}`;
     return (
-        <button className="commit-push" disabled={running || run.state === 'running'} onClick={() => void start()} title={run.state === 'running' ? 'Attends la fin du tour de Claude' : title}>
+        <button className="commit-push" disabled={running || run.state === 'running'} onClick={() => void start()} title={run.state === 'running' ? 'Wait for Claude to finish its turn' : title}>
             <Icon name="commit" size={14} /> {running ? 'Commit & push…' : label}
         </button>
     );
 }
 
 /** Consigne envoyée par « Rédiger le rapport ». */
-const REPORT_PROMPT = "Rédige maintenant le rapport d'investigation dans le fichier prévu (voir tes consignes), avec ce que tu as établi jusqu'ici ; signale ce qui reste à confirmer.";
+const REPORT_PROMPT = 'Now write the investigation report in the designated file (see your instructions), with what you have established so far; flag what still needs confirming.';
 
 /** Rapport d'une investigation : relu à l'ouverture et après chaque tour de Claude. */
 function useReport(run: Run): InvestigationReport | undefined {
@@ -169,6 +138,89 @@ function useReport(run: Run): InvestigationReport | undefined {
     return investigation ? report : undefined;
 }
 
+/** Consigne envoyée par « Créer l'issue » d'un chat. */
+const CREATE_ISSUE_PROMPT =
+    'Create a GitHub issue in this repository from this conversation, with `gh issue create --assignee @me`: a short title, then a body with the context, the problem, the proposed change (files concerned) and acceptance criteria. No secrets or personal data. Do not modify the code. Give me its URL.';
+
+/** Au-delà de ce remplissage du contexte, on propose de compacter avant de transformer l'onglet. */
+const COMPACT_SUGGESTED_AT = 50;
+
+/**
+ * Confirme la transformation d'un chat en implémentation ; `undefined` : annulée, sinon s'il faut
+ * compacter la conversation avant (proposé quand le contexte est déjà bien rempli).
+ */
+function confirmImplementHere(question: string, percent: number | undefined): { compact: boolean } | undefined {
+    if (!window.confirm(question)) return undefined;
+    if (percent === undefined || percent < COMPACT_SUGGESTED_AT) return { compact: false };
+    return { compact: window.confirm(`The context is already ${Math.round(percent)}% full. Compact the conversation first (Claude replaces it with a summary; details may be lost)?\n\nOK: compact, then implement. Cancel: keep the whole conversation.`) };
+}
+
+/**
+ * Chat libre ou question : « Créer l'issue » tant qu'il n'est lié à aucune (le chat se lie tout seul à
+ * l'issue qu'il crée), puis « Implémenter ici » : l'onglet devient l'implémentation de l'issue, en gardant
+ * sa conversation (ou passe la main à l'onglet d'implémentation existant).
+ */
+function ImplementHereActions({ run }: { run: Run }): ReactElement {
+    const upsertRun = useStore((s) => s.upsertRun);
+    const percent = useStore((s) => s.views[run.id]?.usage?.context?.percent);
+    const [startingHere, setStarting] = useState(false);
+    const starting = useBusy(`run:${run.id}`) || startingHere;
+    const busy = run.state === 'running' || run.state === 'waiting' || run.state === 'starting';
+
+    if (run.issueNumber === null) {
+        return (
+            <button disabled={busy} onClick={() => send({ type: 'prompt', runId: run.id, text: CREATE_ISSUE_PROMPT })} title="Asks Claude to create a GitHub issue from this conversation; the tab gets linked to it, and can then implement it">
+                <Icon name="issue" size={14} /> Create issue
+            </button>
+        );
+    }
+    const number = run.issueNumber;
+    const start = async (): Promise<void> => {
+        const choice = confirmImplementHere(
+            `Turn this chat into the implementation of #${number}? A branch and a worktree are prepared, then the conversation continues there with the implementation instructions${run.intent ? ' (no longer read-only)' : ''}.\n\nIf #${number} already has an implementation tab, it receives a summary of this chat instead, and this chat is deleted.`,
+            percent,
+        );
+        if (!choice) return;
+        setStarting(true);
+        try {
+            const next = await withProgress(`Implementing #${number} here`, (opId) => api.implementHere(run.id, choice.compact, opId), { keys: [`run:${run.id}`] });
+            upsertRun(next);
+            showRun(next.id);
+        } catch {
+            // L'erreur reste affichée dans le dock.
+        } finally {
+            setStarting(false);
+        }
+    };
+    return (
+        <button className="primary" disabled={starting || busy} onClick={() => void start()} title={busy ? 'Wait for Claude to finish its turn' : `Turns this chat into the implementation of #${number}, keeping the conversation`}>
+            {starting ? 'Starting…' : `Implement #${number} here`}
+        </button>
+    );
+}
+
+/** Implémentation dont la branche a une PR : l'onglet devient celui de la PR (review, brouillons), même session. */
+function ToPrButton({ run, number }: { run: Run; number: number }): ReactElement {
+    const upsertRun = useStore((s) => s.upsertRun);
+    const notify = useStore((s) => s.notify);
+    const [switching, setSwitching] = useState(false);
+    const go = async (): Promise<void> => {
+        setSwitching(true);
+        try {
+            upsertRun(await api.implementationToPr(run.id));
+        } catch (error) {
+            notify(String(error), run.id);
+        } finally {
+            setSwitching(false);
+        }
+    };
+    return (
+        <button disabled={switching} onClick={() => void go()} title={`Turns this tab into the tab of PR #${number}: review by a fresh agent, diff with review drafts. Same worktree and session.`}>
+            <Icon name="pr" size={14} /> {switching ? 'Switching…' : 'Switch to PR'}
+        </button>
+    );
+}
+
 /**
  * Actions d'une investigation : rédiger le rapport, le publier (commentaire sur l'issue ou la PR
  * liée, sinon nouvelle issue), passer au correctif (issue implémentée avec le rapport en point de départ).
@@ -177,21 +229,22 @@ function ReportActions({ run, report, onShow }: { run: Run; report: Investigatio
     const notify = useStore((s) => s.notify);
     const upsertRun = useStore((s) => s.upsertRun);
     const [publishing, setPublishing] = useState(false);
-    const [fixing, setFixing] = useState(false);
+    const [fixingHere, setFixing] = useState(false);
+    const fixing = useBusy(`run:${run.id}`) || fixingHere;
     const has = Boolean(report?.content?.trim());
-    const target = run.issueNumber !== null ? `#${run.issueNumber}` : run.prNumber !== null ? `la PR #${run.prNumber}` : null;
+    const target = run.issueNumber !== null ? `#${run.issueNumber}` : run.prNumber !== null ? `PR #${run.prNumber}` : null;
     const busy = run.state === 'running';
 
     if (!has) {
         return (
-            <button disabled={busy || run.state === 'starting'} onClick={() => send({ type: 'prompt', runId: run.id, text: REPORT_PROMPT })} title="Demande à Claude d'écrire le rapport (constat, cause, impact, correctif proposé)">
-                <Icon name="spec" size={14} /> Rédiger le rapport
+            <button disabled={busy || run.state === 'starting'} onClick={() => send({ type: 'prompt', runId: run.id, text: REPORT_PROMPT })} title="Asks Claude to write the report (findings, cause, impact, proposed fix)">
+                <Icon name="spec" size={14} /> Write report
             </button>
         );
     }
 
     const publish = async (): Promise<void> => {
-        if (!target && !window.confirm("Créer une issue sur GitHub avec ce rapport (titre : son premier titre « # … ») ?")) return;
+        if (!target && !window.confirm('Create a GitHub issue with this report (title: its first “# …” heading)?')) return;
         setPublishing(true);
         try {
             upsertRun(await api.publishReport(run.id));
@@ -202,15 +255,15 @@ function ReportActions({ run, report, onShow }: { run: Run; report: Investigatio
         }
     };
     const fix = async (): Promise<void> => {
-        const what = run.reportUrl ? '' : target ? `Le rapport sera publié sur ${target}, puis ` : 'Une issue sera créée avec le rapport, puis ';
-        if (!window.confirm(`${what}${what ? "l'issue" : "L'issue"} sera implémentée (branche liée, worktree, session) en partant du rapport. Continuer ?`)) return;
+        const what = run.reportUrl ? '' : target ? `The report will be posted on ${target}, then ` : 'An issue will be created with the report, then ';
+        if (!window.confirm(`${what}${what ? 'this tab' : 'This tab'} becomes the implementation of the issue (linked branch, worktree), keeping the whole investigation; it is no longer read-only. If the issue already has an implementation tab, it receives the report instead and this tab is deleted. Continue?`)) return;
         setFixing(true);
         try {
-            const next = await withProgress('Passage au correctif', (opId) => api.fixFromReport(run.id, opId));
+            const next = await withProgress('Moving on to the fix', (opId) => api.fixFromReport(run.id, opId), { keys: [`run:${run.id}`] });
             upsertRun(next);
             showRun(next.id);
         } catch {
-            // L'erreur reste affichée dans le loader.
+            // L'erreur reste affichée dans le dock.
         } finally {
             setFixing(false);
         }
@@ -218,20 +271,20 @@ function ReportActions({ run, report, onShow }: { run: Run; report: Investigatio
 
     return (
         <span className="report-bar">
-            <button className="small" onClick={onShow} title="Afficher le rapport">
-                Rapport
+            <button className="small" onClick={onShow} title="Show the report">
+                Report
             </button>
             {run.reportUrl ? (
-                <a className="small" href={run.reportUrl} target="_blank" rel="noreferrer" title="Rapport publié sur GitHub">
-                    Publié <Icon name="external" size={12} />
+                <a className="small" href={run.reportUrl} target="_blank" rel="noreferrer" title="Report published on GitHub">
+                    Published <Icon name="external" size={12} />
                 </a>
             ) : (
-                <button disabled={publishing || busy} onClick={() => void publish()} title={target ? `Publie le rapport en commentaire sur ${target}` : "Crée une issue sur GitHub avec le rapport, rattachée à cet onglet"}>
-                    {publishing ? 'Publication…' : target ? `Publier sur ${target}` : "Créer l'issue"}
+                <button disabled={publishing || busy} onClick={() => void publish()} title={target ? `Posts the report as a comment on ${target}` : 'Creates a GitHub issue with the report, attached to this tab'}>
+                    {publishing ? 'Publishing…' : target ? `Post on ${target}` : 'Create issue'}
                 </button>
             )}
-            <button className="primary" disabled={fixing || busy} onClick={() => void fix()} title="Publie le rapport s'il ne l'est pas, puis implémente l'issue (ou envoie le rapport à l'onglet déjà ouvert sur sa branche)">
-                {fixing ? 'Lancement…' : 'Passer au correctif'}
+            <button className="primary" disabled={fixing || busy} onClick={() => void fix()} title="Publishes the report if not already done, then turns this tab into the implementation of the issue, keeping the conversation (or sends the report to the tab already open on its branch)">
+                {fixing ? 'Starting…' : 'Move on to the fix'}
             </button>
         </span>
     );
@@ -250,12 +303,8 @@ export function RepoRunView({ run }: { run: Run }): ReactElement {
     const setPanel = useStore((s) => s.setPanel);
     const jobs = useStore((s) => s.views[run.id]?.jobs ?? NO_JOBS);
     const commands = useStore((s) => s.views[run.id]?.commands ?? NO_COMMANDS);
-    const drafts = useStore((s) => (repo && run.prNumber !== null ? (s.reviews[reviewKey(repo.id, run.prNumber)]?.drafts.length ?? 0) : 0));
+    const [full, setFull] = useState(false);
     const notify = useStore((s) => s.notify);
-    const [profile, setProfile] = useState<Profile | undefined>();
-    const [info, setInfo] = useState<WorktreeInfo | undefined>();
-    const [pull, setPull] = useState<PullDetail | null | undefined>();
-    const [pullError, setPullError] = useState<string | undefined>();
     const [issueNumber, setIssueNumber] = useState<number | null>(null);
     const [reviewing, setReviewing] = useState(false);
     const report = useReport(run);
@@ -263,39 +312,50 @@ export function RepoRunView({ run }: { run: Run }): ReactElement {
     // Chat en lecture seule (investigation, question) : ni commit, ni merge.
     const readOnly = run.intent !== null;
 
+    // Profil, état de la branche et PR : en cache côté page, pour qu'un retour sur l'onglet les
+    // réaffiche aussitôt (ils sont relus en arrière-plan).
+    const repoId = repo?.id ?? null;
+    const profileRead = useCached(repoId === null ? null : `profile:${repoId}`, () => api.profile(repoId ?? 0).then((r) => r.profile), 60_000);
+    const profile: Profile | undefined = profileRead.data;
+    const profileError = profileRead.error;
+    const retryProfile = profileRead.reload;
     useEffect(() => {
-        if (!repo) return;
-        api.profile(repo.id)
-            .then((r) => setProfile(r.profile))
-            .catch((e: unknown) => notify(String(e), run.id));
-    }, [repo, run.id, notify]);
+        if (profileError) notify(profileError, { runId: run.id, action: retryAction(retryProfile) });
+    }, [profileError, notify, run.id, retryProfile]);
 
-    const refreshInfo = useCallback(() => {
-        api.worktree(run.id)
-            .then(setInfo)
-            .catch(() => undefined);
-    }, [run.id]);
-    const loadPull = useCallback(() => {
-        setPullError(undefined);
-        api.runPull(run.id)
-            .then((r) => setPull(r.pull))
-            .catch((e: unknown) => setPullError(String(e)));
-    }, [run.id]);
+    const infoRead = useCached<WorktreeInfo>(`worktree:${run.id}`, () => api.worktree(run.id));
+    const info = infoRead.data;
+    const refreshInfo = infoRead.reload;
+    const pullRead = useCached<PullDetail | null>(`run-pull:${run.id}`, () => api.runPull(run.id).then((r) => r.pull));
+    const pull = pullRead.data;
+    const pullError = pull === undefined ? pullRead.error : undefined;
+    const loadPull = pullRead.reload;
     const refresh = useCallback(() => {
         refreshInfo();
         loadPull();
     }, [refreshInfo, loadPull]);
 
-    // État de la branche à l'ouverture, puis après chaque tour de Claude et chaque commande.
+    // État de la branche après chaque tour de Claude et chaque commande (l'ouverture est couverte par le cache).
+    const lastState = useRef(run.state);
     useEffect(() => {
-        if (run.state === 'idle' || run.state === 'closed') refreshInfo();
+        if (lastState.current !== run.state && (run.state === 'idle' || run.state === 'closed')) refreshInfo();
+        lastState.current = run.state;
     }, [run.state, refreshInfo]);
+    const jobsRunning = jobs.some((j) => j.status === 'running');
+    const wasRunning = useRef(jobsRunning);
     useEffect(() => {
-        if (jobs.every((j) => j.status !== 'running')) refreshInfo();
-    }, [jobs, refreshInfo]);
-    // La PR : à l'ouverture, et quand la branche en gagne une (ouverte par Claude en fin d'implémentation).
+        if (wasRunning.current && !jobsRunning) refreshInfo();
+        wasRunning.current = jobsRunning;
+    }, [jobsRunning, refreshInfo]);
+    // La PR : quand la branche en gagne une (ouverte par Claude en fin d'implémentation).
     const prNumber = run.prNumber ?? info?.pr?.number ?? null;
-    useEffect(loadPull, [loadPull, prNumber]);
+    const lastPr = useRef(prNumber);
+    useEffect(() => {
+        if (lastPr.current !== prNumber) loadPull();
+        lastPr.current = prNumber;
+    }, [prNumber, loadPull]);
+    // Brouillons du diff : ceux de la PR, sinon ceux de l'onglet (clé `-run.id`, voir ReviewPanel).
+    const drafts = useStore((s) => (repo ? (s.reviews[reviewKey(repo.id, prNumber ?? -run.id)]?.drafts.length ?? 0) : 0));
 
     const toggle = (next: Panel): void => setPanel(run.id, panel === next ? null : next);
     const base = run.baseBranch ?? pull?.baseRefName ?? profile?.baseBranch ?? 'master';
@@ -322,24 +382,24 @@ export function RepoRunView({ run }: { run: Run }): ReactElement {
 
     const options: Array<ViewOption<Panel>> = [
         isPr
-            ? { value: 'review', label: `Diff${drafts ? ` · ${drafts} brouillons` : ''}`, title: 'Diff de la PR et brouillons de review' }
-            : { value: 'diff', label: 'Diff', title: `Commits par rapport à origin/${base}` },
+            ? { value: 'review', label: `Diff${drafts ? ` · ${drafts} draft${drafts !== 1 ? 's' : ''}` : ''}`, title: 'PR diff and review drafts' }
+            : { value: 'diff', label: `Diff${drafts ? ` · ${drafts} comment${drafts !== 1 ? 's' : ''}` : ''}`, title: `Commits relative to origin/${base}; click a line number to comment` },
         ...issues.map((issue) => ({
             value: 'issue' as const,
             key: `issue-${issue.number}`,
             label: `#${issue.number}`,
-            title: issue.title ? `Issue #${issue.number} : ${issue.title}` : `Issue #${issue.number}`,
+            title: issue.title ? `Issue #${issue.number}: ${issue.title}` : `Issue #${issue.number}`,
             active: panel === 'issue' && shownIssue === issue.number,
             // Affiche cette issue ; ne ferme le panneau que si c'est déjà elle.
             onSelect: () => (panel === 'issue' && shownIssue === issue.number ? setPanel(run.id, null) : openIssue(issue.number)),
         })),
-        { value: 'pr', label: prNumber !== null ? `PR #${prNumber}` : 'PR', title: 'État de la branche et de sa PR (checks, reviews, commentaires)' },
-        { value: 'jobs', label: <LogsLabel jobs={jobs} />, title: 'Logs des commandes lancées dans cet onglet' },
-        ...(investigation ? [{ value: 'report' as const, label: report?.content ? 'Rapport' : 'Rapport (vide)', title: "Rapport d'investigation écrit par Claude" }] : []),
+        { value: 'pr', label: prNumber !== null ? `PR #${prNumber}` : 'PR', title: 'Branch and PR status (checks, reviews, comments)' },
+        { value: 'jobs', label: <LogsLabel jobs={jobs} />, title: 'Logs of the commands run in this tab' },
+        ...(investigation ? [{ value: 'report' as const, label: report?.content ? 'Report' : 'Report (empty)', title: 'Investigation report written by Claude' }] : []),
     ];
 
     // Merges : la branche de l'onglet (issue, PR) ou celle sortie dans le dossier d'un chat (sauf la base).
-    const what = run.issueNumber !== null && !run.branch ? `la branche de l'issue #${run.issueNumber}` : run.prNumber !== null && !run.branch ? `la branche de la PR #${run.prNumber}` : (branch ?? 'la branche');
+    const what = run.issueNumber !== null && !run.branch ? `the branch of issue #${run.issueNumber}` : run.prNumber !== null && !run.branch ? `the branch of PR #${run.prNumber}` : (branch ?? 'the branch');
     const canMerge =
         repo !== undefined &&
         !readOnly &&
@@ -368,11 +428,13 @@ export function RepoRunView({ run }: { run: Run }): ReactElement {
                 {repo && <BrunoButton repoId={repo.id} path={run.worktree ?? run.cwd} />}
             </OpenMenu>
             {investigation && <ReportActions run={run} report={report} onShow={() => setPanel(run.id, 'report')} />}
+            {repo && run.type === 'chat' && !investigation && <ImplementHereActions run={run} />}
+            {repo && run.type === 'implement' && run.issueNumber !== null && prNumber !== null && <ToPrButton run={run} number={prNumber} />}
             {canPush && <CommitPushButton run={run} info={info} jobs={jobs} onShowJobs={() => setPanel(run.id, 'jobs')} />}
             {isPr && (
                 <span className="split-action">
-                    <button className="primary" disabled={reviewing || run.state === 'running'} onClick={() => void review()} title="Relit la PR et écrit les brouillons ; rien n'est publié">
-                        {reviewing ? 'Lancement…' : 'Lancer la review'}
+                    <button className="primary" disabled={reviewing || run.state === 'running'} onClick={() => void review()} title={isImplementation(run) ? 'A fresh subagent (without this conversation) reviews the PR and writes the drafts; nothing is published' : 'Reviews the PR and writes the drafts; nothing is published'}>
+                        {reviewing ? 'Starting…' : 'Start review'}
                     </button>
                     {repo && <ReviewSkillSelect repoId={repo.id} extra={sessionSkills} />}
                 </span>
@@ -388,20 +450,20 @@ export function RepoRunView({ run }: { run: Run }): ReactElement {
                     {branch !== base && <span className="muted"> → {base}</span>}
                 </span>
             )}
-            {info && (info.dirty ? <span className="warn">{info.changedFiles} modif.</span> : <span className="ok-text">propre</span>)}
+            {info && (info.dirty ? <span className="warn">{info.changedFiles} changed</span> : <span className="ok-text">clean</span>)}
             {info?.hasUpstream && (info.ahead > 0 || info.behind > 0) && <span className="mono">↑{info.ahead} ↓{info.behind}</span>}
-            {info?.branch && !info.hasUpstream && <span>pas poussée</span>}
-            {run.installStatus && run.installStatus !== 'ok' && <span className={run.installStatus === 'failed' ? 'error' : 'warn'}>install {run.installStatus === 'running' ? 'en cours' : run.installStatus === 'failed' ? 'en échec' : run.installStatus}</span>}
+            {info?.branch && !info.hasUpstream && <span>not pushed</span>}
+            {run.installStatus && run.installStatus !== 'ok' && <span className={run.installStatus === 'failed' ? 'error' : 'warn'}>install {run.installStatus === 'running' ? 'running' : run.installStatus === 'failed' ? 'failed' : run.installStatus}</span>}
         </span>
     );
 
     const content =
         panel === 'review' && repo && run.prNumber !== null ? (
-            <ReviewPanel repoId={repo.id} prNumber={run.prNumber} runId={run.id} />
-        ) : panel === 'diff' ? (
-            <DiffPanel run={run} base={base} />
+            <ReviewPanel repoId={repo.id} prNumber={run.prNumber} runId={run.id} source={{ kind: 'pr' }} />
+        ) : panel === 'diff' && repo ? (
+            <ReviewPanel repoId={repo.id} prNumber={prNumber} runId={run.id} source={{ kind: 'local', base, refresh: run.state }} />
         ) : panel === 'issue' && repo && shownIssue !== null ? (
-            <IssueBody repoId={repo.id} number={shownIssue} compact />
+            <IssueBody repoId={repo.id} number={shownIssue} onSelect={openIssue} compact />
         ) : panel === 'pr' ? (
             <BranchPanel run={run} info={info} pull={pull} pullError={pullError} onRefresh={refresh} onOpenIssue={openIssue} />
         ) : panel === 'jobs' ? (
@@ -412,11 +474,14 @@ export function RepoRunView({ run }: { run: Run }): ReactElement {
                     <Markdown text={report.content} />
                 </div>
             ) : (
-                <div className="muted pad">Pas encore de rapport. Claude l'écrit quand il a conclu, ou avec « Rédiger le rapport ».</div>
+                <div className="muted pad">No report yet. Claude writes it once it has reached a conclusion, or via “Write report”.</div>
             )
         ) : null;
     const panelTitle =
-        panel === 'review' ? `Review de la PR #${run.prNumber ?? '?'}` : panel === 'diff' ? 'Diff' : panel === 'issue' ? `Issue #${shownIssue ?? '?'}` : panel === 'pr' ? 'Branche et PR' : panel === 'jobs' ? 'Logs des commandes' : panel === 'report' ? `Rapport d'investigation${report?.updatedAt ? ` · ${new Date(report.updatedAt).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}` : ''}` : '';
+        panel === 'review' ? `Review of PR #${run.prNumber ?? '?'}` : panel === 'diff' ? 'Diff' : panel === 'issue' ? `Issue #${shownIssue ?? '?'}` : panel === 'pr' ? 'Branch and PR' : panel === 'jobs' ? 'Command logs' : panel === 'report' ? `Investigation report${report?.updatedAt ? ` · ${new Date(report.updatedAt).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}` : ''}` : '';
+
+    const diffShown = panel === 'diff' || panel === 'review';
+    const fullscreen = full && diffShown && content !== null;
 
     return (
         <ChatView
@@ -424,13 +489,29 @@ export function RepoRunView({ run }: { run: Run }): ReactElement {
             views={<ViewSwitch<Panel> value={panel} onChange={toggle} options={options} />}
             actions={actions}
             subtitle={subtitle}
-            wide={panel === 'diff' || panel === 'review'}
+            wide={diffShown}
+            fullscreen={fullscreen}
+            onExitFullscreen={() => setFull(false)}
             panel={
                 content && (
                     <>
                         <div className="panel-head">
                             <span>{panelTitle}</span>
-                            <button className="icon-button" onClick={() => setPanel(run.id, null)} title="Fermer le panneau" aria-label="Fermer le panneau">
+                            <span className="spacer" />
+                            {diffShown && (
+                                <button className={`icon-button ${fullscreen ? 'active' : ''}`} onClick={() => setFull(!fullscreen)} title={fullscreen ? 'Restore: back to the chat (Esc)' : 'Maximize: the diff takes the place of the chat'} aria-label={fullscreen ? 'Restore the diff' : 'Maximize the diff'} aria-pressed={fullscreen}>
+                                    <Icon name="maximize" size={14} />
+                                </button>
+                            )}
+                            <button
+                                className="icon-button"
+                                onClick={() => {
+                                    setFull(false);
+                                    setPanel(run.id, null);
+                                }}
+                                title="Close the panel"
+                                aria-label="Close the panel"
+                            >
                                 <Icon name="x" size={14} />
                             </button>
                         </div>

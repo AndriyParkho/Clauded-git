@@ -55,7 +55,7 @@ const tag = (text: string, name: string): string | undefined => text.match(new R
  */
 function classifyUser(text: string, synthetic: boolean): Item | undefined {
     const stdout = tag(text, 'local-command-stdout');
-    if (stdout !== undefined) return { kind: 'local', key: '', text: stdout || '(aucune sortie)' };
+    if (stdout !== undefined) return { kind: 'local', key: '', text: stdout || '(no output)' };
     const stderr = tag(text, 'local-command-stderr');
     if (stderr !== undefined) return { kind: 'local', key: '', text: stderr };
     const command = tag(text, 'command-name');
@@ -64,9 +64,9 @@ function classifyUser(text: string, synthetic: boolean): Item | undefined {
         return { kind: 'user', key: '', text: `${command}${args ? ` ${args}` : ''}` };
     }
     if (text.startsWith('This session is being continued from a previous conversation')) {
-        return { kind: 'system-note', key: '', title: 'résumé après compaction', text };
+        return { kind: 'system-note', key: '', title: 'summary after compaction', text };
     }
-    if (synthetic || text.startsWith('<system-reminder>')) return { kind: 'system-note', key: '', title: 'message système', text };
+    if (synthetic || text.startsWith('<system-reminder>')) return { kind: 'system-note', key: '', title: 'system message', text };
     return undefined;
 }
 
@@ -156,7 +156,7 @@ export function buildItems(messages: SDKMessage[]): Item[] {
                     if (message.is_backgrounded) items.push({ kind: 'task', key, status: 'started', description: message.description, summary: '' });
                 } else if (message.subtype === 'task_notification') {
                     if (message.ambient || message.skip_transcript) break;
-                    items.push({ kind: 'task', key, status: message.status, description: taskNames.get(message.task_id) ?? 'tâche', summary: message.summary });
+                    items.push({ kind: 'task', key, status: message.status, description: taskNames.get(message.task_id) ?? 'task', summary: message.summary });
                 } else if (message.subtype === 'compact_boundary') {
                     items.push({ kind: 'compact', key, preTokens: message.compact_metadata.pre_tokens, postTokens: message.compact_metadata.post_tokens });
                 }

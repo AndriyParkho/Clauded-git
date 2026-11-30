@@ -15,7 +15,7 @@ export interface ViewOption<T extends string> {
  * Sélecteur des panneaux latéraux d'un onglet (Issue, Diff, Logs, PR…) : un seul ouvert à la fois,
  * recliquer sur l'actif le ferme.
  */
-export function ViewSwitch<T extends string>({ options, value, onChange, label = 'Panneau' }: { options: Array<ViewOption<T>>; value: T | null; onChange: (value: T) => void; label?: string }): ReactElement {
+export function ViewSwitch<T extends string>({ options, value, onChange, label = 'Panel' }: { options: Array<ViewOption<T>>; value: T | null; onChange: (value: T) => void; label?: string }): ReactElement {
     return (
         <div className="view-switch" role="group" aria-label={label}>
             {options.map((option) => {

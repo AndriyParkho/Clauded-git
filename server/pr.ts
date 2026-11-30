@@ -6,10 +6,10 @@ import { pullRequestForBranch } from './github.js';
 import { loadProfile, type Profile } from './profiles.js';
 import { Progress } from './progress.js';
 import { getPull, openThreadsAsPrompt } from './pulls.js';
-import { reviewFile, reviewPrompt } from './review.js';
+import { delegatedReviewPrompt, reviewFile, reviewPrompt } from './review.js';
 import { chatBranch } from './implement.js';
 import { sessions } from './sessions/manager.js';
-import type { PullDetail, PullDetailResponse, Repo, Run } from '../shared/protocol.js';
+import { isImplementation, type PullDetail, type PullDetailResponse, type Repo, type Run } from '../shared/protocol.js';
 
 async function exists(path: string): Promise<boolean> {
     try {
@@ -63,12 +63,12 @@ export async function prWorktree(repo: Repo, profile: Profile, pull: PullDetail,
 
 /** Étapes affichées sous le loader pendant l'ouverture d'une PR. */
 const STEPS = {
-    pull: 'Lecture de la PR sur GitHub',
-    update: 'Mise à jour du worktree existant',
-    fetch: 'Récupération de la branche',
-    add: 'Création du worktree (sortie des fichiers)',
-    session: 'Démarrage de la session Claude',
-    review: 'Envoi de la demande de review',
+    pull: 'Reading the PR on GitHub',
+    update: 'Updating the existing worktree',
+    fetch: 'Fetching the branch',
+    add: 'Creating the worktree (checking out files)',
+    session: 'Starting the Claude session',
+    review: 'Sending the review request',
 };
 
 export async function prDetail(repo: Repo, number: number): Promise<PullDetailResponse> {
@@ -79,14 +79,17 @@ export async function prDetail(repo: Repo, number: number): Promise<PullDetailRe
     return { pull, runs: listRunsForPr(repo.id, number), worktree: found ? { path: found.path, branch: found.branch } : null };
 }
 
-/** Lance la review (skill du profil) dans un onglet PR déjà ouvert. */
+/** Lance la review (skill du profil) dans un onglet PR déjà ouvert ; confiée à un sous-agent si l'onglet a écrit le code. */
 export async function startReview(repo: Repo, run: Run, progress = new Progress(undefined)): Promise<void> {
-    if (run.prNumber === null) throw new Error('cet onglet n\'est pas un onglet de PR');
+    if (run.prNumber === null) throw new Error('this tab is not a PR tab');
     const [pull, profile] = await Promise.all([getPull(repo, run.prNumber), loadProfile(repo)]);
     await fastForward(run.cwd, pull).catch(() => undefined);
     await sessions.open(run.id);
-    progress.step(STEPS.review, profile.reviewSkill ? `skill /${profile.reviewSkill}` : 'review générique (aucun skill choisi)');
-    await sessions.prompt(run.id, reviewPrompt(repo, pull, profile, reviewFile(repo, run.prNumber)));
+    const own = isImplementation(run);
+    progress.step(STEPS.review, `${profile.reviewSkill ? `skill /${profile.reviewSkill}` : 'generic review (no skill selected)'}${own ? ', by a fresh subagent' : ''}`);
+    const prompt = reviewPrompt(repo, pull, profile, reviewFile(repo, run.prNumber));
+    // L'onglet qui a écrit le code ne se relit pas lui-même : un sous-agent sans son contexte s'en charge.
+    await sessions.prompt(run.id, own ? delegatedReviewPrompt(prompt) : prompt);
 }
 
 /**
@@ -153,7 +156,7 @@ async function openPrRun(repo: Repo, number: number, progress: Progress, review:
 export async function sendReviewComments(repo: Repo, run: Run): Promise<{ sent: number }> {
     const branch = run.branch ?? (await chatBranch(repo, run));
     const number = run.prNumber ?? (branch ? (await pullRequestForBranch(repo, branch))?.number : undefined);
-    if (number === undefined) throw new Error('pas de PR pour cet onglet');
+    if (number === undefined) throw new Error('no PR for this tab');
     const pull = await getPull(repo, number);
     const prompt = openThreadsAsPrompt(pull);
     if (!prompt) return { sent: 0 };

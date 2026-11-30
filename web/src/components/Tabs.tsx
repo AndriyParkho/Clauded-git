@@ -5,12 +5,12 @@ import type { IconName } from './Icon';
 import type { Repo, Run, RunIntent, RunState, RunType } from '../../../shared/protocol';
 
 export const STATE_LABEL: Record<RunState, string> = {
-    closed: 'fermé',
-    starting: 'démarrage',
-    idle: 'prêt',
-    running: 'en cours',
-    waiting: 'attend ta réponse',
-    error: 'erreur',
+    closed: 'closed',
+    starting: 'starting',
+    idle: 'ready',
+    running: 'running',
+    waiting: 'waiting for you',
+    error: 'error',
 };
 
 export const RUN_ICON: Record<RunType, IconName> = {
@@ -41,7 +41,7 @@ export function intentClass(run: Run): string {
 export function IntentBadge({ run }: { run: Run }): ReactElement | null {
     if (!run.intent) return null;
     const label = run.intent === 'investigation' ? `Investigation${run.env ? ` · ${run.env}` : ''}` : 'Question';
-    const title = run.intent === 'investigation' ? `Lecture seule, serveurs MCP de ${run.env ?? 'prod'} seulement ; se termine par un rapport` : 'Lecture seule, effort bas';
+    const title = run.intent === 'investigation' ? `Read-only, ${run.env ?? 'prod'} MCP servers only; ends with a report` : 'Read-only, low effort';
     return (
         <span className={`intent-badge ${intentClass(run)}`} title={title}>
             {label}
@@ -56,7 +56,7 @@ export function stateDot(state: RunState): ReactElement {
 /** Point d'état d'un onglet ; un onglet au repos dont des tâches tournent encore en arrière-plan le montre. */
 export function TabDot({ run }: { run: Run }): ReactElement {
     const tasks = useBackgroundTasks(run).length;
-    if (tasks > 0 && run.state === 'idle') return <span className="dot dot-background" title={`${tasks} tâche${tasks > 1 ? 's' : ''} en arrière-plan`} />;
+    if (tasks > 0 && run.state === 'idle') return <span className="dot dot-background" title={`${tasks} background task${tasks !== 1 ? 's' : ''}`} />;
     return stateDot(run.state);
 }
 
@@ -69,7 +69,7 @@ export function repoLabel(repo: Repo, withOwner = true): string {
 /** Libellé court du dépôt d'un onglet. */
 export function repoName(run: Run, repos: Repo[]): string {
     const repo = repos.find((r) => r.id === run.repoId);
-    return repo ? repoLabel(repo, false) : 'Hors dépôt';
+    return repo ? repoLabel(repo, false) : 'No repository';
 }
 
 /** Seconde ligne d'un onglet : ce sur quoi il travaille. */
@@ -117,9 +117,31 @@ export function groupRuns(runs: Run[], repos: Repo[]): RunGroup[] {
     }
     const top = sorted.filter((run) => pinned.has(run.id));
     return [
-        ...(top.length > 0 ? [{ key: 'pinned', repo: 'Épinglés', pinned: true, runs: top }] : []),
-        ...[...groups.entries()].map(([repo, list]) => ({ key: `repo:${repo}`, repo, pinned: false, runs: list })),
+        ...(top.length > 0 ? [{ key: 'pinned', repo: 'Pinned', pinned: true, runs: top }] : []),
+        ...[...groups.entries()].map(([repo, list]) => ({ key: `repo:${repo}`, repo, pinned: false, runs: gatherFamilies(list) })),
     ];
+}
+
+/** Clé de la famille d'un onglet : les onglets des sous-issues d'une même parente. */
+export const familyKey = (repoId: number | null, parent: number): string => `${repoId ?? 0}:${parent}`;
+
+/** Les onglets des sous-issues d'une même parente, côte à côte (à la place du premier d'entre eux). */
+function gatherFamilies(runs: Run[]): Run[] {
+    const families = new Map<string, Run[]>();
+    for (const run of runs) if (run.parentIssue !== null) families.set(familyKey(run.repoId, run.parentIssue), [...(families.get(familyKey(run.repoId, run.parentIssue)) ?? []), run]);
+    const placed = new Set<string>();
+    const result: Run[] = [];
+    for (const run of runs) {
+        if (run.parentIssue === null) {
+            result.push(run);
+            continue;
+        }
+        const key = familyKey(run.repoId, run.parentIssue);
+        if (placed.has(key)) continue;
+        placed.add(key);
+        result.push(...(families.get(key) ?? []));
+    }
+    return result;
 }
 
 export function orderedRuns(runs: Run[], repos: Repo[]): Run[] {

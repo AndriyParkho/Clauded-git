@@ -52,7 +52,7 @@ export function useShortcuts(): void {
                         showRun(run.id);
                     } else if (!editable(e.target)) {
                         e.preventDefault();
-                        useStore.getState().notify("Aucun autre onglet n'attend ta réponse.", { kind: 'info', key: 'next-waiting' });
+                        useStore.getState().notify('No other tab is waiting for your reply.', { kind: 'info', key: 'next-waiting' });
                     }
                     return;
                 }
@@ -78,19 +78,19 @@ export function useShortcuts(): void {
 }
 
 const KEYS: Array<{ keys: string[]; label: string }> = [
-    { keys: [MOD, 'K'], label: 'Palette : onglets, pages, nouveau chat, anciennes sessions' },
-    { keys: [MOD, 'B'], label: 'Replier / déplier le rail' },
-    { keys: [ALT, '1…9'], label: 'Aller au n-ième onglet du rail' },
-    { keys: [ALT, '↑ / ↓'], label: 'Onglet précédent / suivant' },
-    { keys: [ALT, 'A'], label: 'Prochain onglet qui attend ta réponse' },
-    { keys: [ALT, 'clic'], label: 'Ouvrir un onglet du rail à côté (ou le glisser vers la droite)' },
-    { keys: [MOD, '↵'], label: 'Dans la palette : ouvrir à côté' },
-    { keys: ['j', 'k'], label: 'Issues et PR : ligne suivante / précédente (aussi ↓ ↑)' },
-    { keys: ['↵'], label: 'Issues et PR : aller à l\'action principale (↵ encore pour la lancer)' },
-    { keys: ['x'], label: 'Issues : cocher pour un lot' },
-    { keys: ['/'], label: 'Issues et PR : rechercher dans la liste' },
-    { keys: ['?'], label: 'Afficher cette aide' },
-    { keys: ['Échap'], label: 'Fermer un menu, la palette ou une fenêtre' },
+    { keys: [MOD, 'K'], label: 'Palette: tabs, pages, new chat, past sessions' },
+    { keys: [MOD, 'B'], label: 'Collapse / expand the rail' },
+    { keys: [ALT, '1…9'], label: 'Go to the nth tab in the rail' },
+    { keys: [ALT, '↑ / ↓'], label: 'Previous / next tab' },
+    { keys: [ALT, 'A'], label: 'Next tab waiting for your reply' },
+    { keys: [ALT, 'click'], label: 'Open a rail tab to the side (or drag it to the right)' },
+    { keys: [MOD, '↵'], label: 'In the palette: open to the side' },
+    { keys: ['j', 'k'], label: 'Issues and PRs: next / previous row (also ↓ ↑)' },
+    { keys: ['↵'], label: 'Issues and PRs: go to the main action (↵ again to run it)' },
+    { keys: ['x'], label: 'Issues: select for a batch' },
+    { keys: ['/'], label: 'Issues and PRs: search the list' },
+    { keys: ['?'], label: 'Show this help' },
+    { keys: ['Esc'], label: 'Close a menu, the palette or a dialog' },
 ];
 
 export function ShortcutsDialog(): ReactElement | null {
@@ -100,8 +100,8 @@ export function ShortcutsDialog(): ReactElement | null {
     return (
         <Modal className="shortcuts-modal" onClose={() => setShortcuts(false)}>
             <div className="panel-head">
-                <span>Raccourcis clavier</span>
-                <button className="small" onClick={() => setShortcuts(false)} aria-label="Fermer">
+                <span>Keyboard shortcuts</span>
+                <button className="small" onClick={() => setShortcuts(false)} aria-label="Close">
                     ×
                 </button>
             </div>
@@ -128,15 +128,15 @@ function NotificationPref(): ReactElement {
     const permission = useNotificationPrefs((s) => s.permission);
     const setSystem = useNotificationPrefs((s) => s.setSystem);
     useEffect(refreshPermission, []);
-    let hint = 'La permission du navigateur est demandée à la première notification.';
-    if (permission === 'unsupported') hint = 'Ce navigateur ne gère pas les notifications système.';
-    else if (permission === 'denied') hint = 'Bloquées par le navigateur : autorise-les dans les réglages du site.';
-    else if (permission === 'granted') hint = 'Envoyées quand la fenêtre n\'a pas le focus ; sinon, un toast suffit.';
+    let hint = 'The browser asks for permission on the first notification.';
+    if (permission === 'unsupported') hint = 'This browser does not support system notifications.';
+    else if (permission === 'denied') hint = 'Blocked by the browser: allow them in the site settings.';
+    else if (permission === 'granted') hint = 'Sent when the window is not focused; otherwise a toast is enough.';
     return (
         <div className="notif-pref">
             <label className="notif-pref-row">
                 <input type="checkbox" role="switch" className="notif-switch" checked={system} disabled={permission === 'unsupported'} onChange={(e) => setSystem(e.target.checked)} aria-describedby="notif-pref-hint" />
-                Notifications système quand un onglet attend ta réponse ou finit son tour
+                System notifications when a tab is waiting for your reply or finishes its turn
             </label>
             <p id="notif-pref-hint" className={`notif-pref-hint ${system && permission === 'denied' ? 'warn' : ''}`}>
                 {hint}

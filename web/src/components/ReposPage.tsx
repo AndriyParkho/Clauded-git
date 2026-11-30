@@ -4,6 +4,7 @@ import { api } from '../api';
 import { useStore } from '../store';
 import { BrunoButton } from './BrunoButton';
 import { CleanupButton } from './CleanupDialog';
+import { EnglishCoachSetting } from './chat/EnglishCoach';
 
 export function ReposPage(): ReactElement {
     const repos = useStore((s) => s.repos);
@@ -23,7 +24,7 @@ export function ReposPage(): ReactElement {
         setBusy(true);
         try {
             const result = await api.addRepo(path.trim());
-            setReport(result.status === 'added' ? `Ajouté : ${result.repo.path}` : `Déjà enregistré : ${result.repo.path}`);
+            setReport(result.status === 'added' ? `Added: ${result.repo.path}` : `Already registered: ${result.repo.path}`);
             setPath('');
             await refresh();
         } catch (error) {
@@ -38,7 +39,7 @@ export function ReposPage(): ReactElement {
         setBusy(true);
         try {
             const result = await api.scanRepos(root.trim());
-            setReport(`${result.found.length} dépôts trouvés, ${result.added.length} ajoutés, ${result.existing.length} déjà connus.`);
+            setReport(`${result.found.length} repositor${result.found.length !== 1 ? 'ies' : 'y'} found, ${result.added.length} added, ${result.existing.length} already known.`);
             await refresh();
         } catch (error) {
             notify(String(error));
@@ -69,26 +70,29 @@ export function ReposPage(): ReactElement {
 
     return (
         <div className="page">
-            <h2>Dépôts</h2>
+            <h2>Settings</h2>
+            <h3>Writing</h3>
+            <EnglishCoachSetting />
+            <h3>Repositories</h3>
             <div className="form-row">
-                <input value={path} onChange={(e) => setPath(e.target.value)} placeholder="Chemin d'un dépôt git, ex. ~/dev/mon-projet" onKeyDown={(e) => e.key === 'Enter' && void add()} />
+                <input value={path} onChange={(e) => setPath(e.target.value)} placeholder="Path to a git repository, e.g. ~/dev/my-project" onKeyDown={(e) => e.key === 'Enter' && void add()} />
                 <button disabled={busy} onClick={() => void add()}>
-                    Ajouter
+                    Add
                 </button>
             </div>
             <div className="form-row">
-                <input value={root} onChange={(e) => setRoot(e.target.value)} placeholder="Dossier à scanner, ex. ~/Documents/github" onKeyDown={(e) => e.key === 'Enter' && void scan()} />
+                <input value={root} onChange={(e) => setRoot(e.target.value)} placeholder="Folder to scan, e.g. ~/Documents/github" onKeyDown={(e) => e.key === 'Enter' && void scan()} />
                 <button disabled={busy} onClick={() => void scan()}>
-                    Scanner le dossier
+                    Scan folder
                 </button>
             </div>
             {report && <div className="muted">{report}</div>}
             <table className="table">
                 <thead>
                     <tr>
-                        <th>Actif</th>
-                        <th>Dépôt</th>
-                        <th>Chemin</th>
+                        <th>Enabled</th>
+                        <th>Repository</th>
+                        <th>Path</th>
                         <th />
                     </tr>
                 </thead>
@@ -107,18 +111,18 @@ export function ReposPage(): ReactElement {
                                 <button className="small" onClick={() => void chatIn(repo.path)}>
                                     chat
                                 </button>
-                                {repo.host === 'github.com' && <CleanupButton repo={repo} label="nettoyer…" />}
-                                <BrunoButton repoId={repo.id} path={repo.path} label="Bruno (principal)" />
-                                <button className="small danger" onClick={() => void remove(repo.id)} title="Retirer de la liste (rien n'est supprimé sur le disque)">
-                                    retirer
+                                {repo.host === 'github.com' && <CleanupButton repo={repo} label="clean up…" />}
+                                <BrunoButton repoId={repo.id} path={repo.path} label="Bruno (main)" />
+                                <button className="small danger" onClick={() => void remove(repo.id)} title="Remove from the list (nothing is deleted on disk)">
+                                    remove
                                 </button>
                             </td>
                         </tr>
                     ))}
                 </tbody>
             </table>
-            <h3>Chat libre</h3>
-            <p className="muted">Un chat Claude Code dans n'importe quel dossier, sans l'enregistrer comme dépôt.</p>
+            <h3>Free chat</h3>
+            <p className="muted">A Claude Code chat in any folder, without registering it as a repository.</p>
             <FreeChat onOpen={chatIn} />
         </div>
     );
@@ -128,9 +132,9 @@ function FreeChat({ onOpen }: { onOpen: (cwd: string) => Promise<void> }): React
     const [cwd, setCwd] = useState('');
     return (
         <div className="form-row">
-            <input value={cwd} onChange={(e) => setCwd(e.target.value)} placeholder="Dossier de travail" onKeyDown={(e) => e.key === 'Enter' && cwd && void onOpen(cwd)} />
+            <input value={cwd} onChange={(e) => setCwd(e.target.value)} placeholder="Working folder" onKeyDown={(e) => e.key === 'Enter' && cwd && void onOpen(cwd)} />
             <button disabled={!cwd} onClick={() => void onOpen(cwd)}>
-                Ouvrir un chat
+                Open a chat
             </button>
         </div>
     );

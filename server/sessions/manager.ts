@@ -3,6 +3,7 @@ import { EventEmitter } from 'node:events';
 import {
     getSessionMessages,
     type EffortLevel,
+    type HookCallbackMatcher,
     query,
     type PermissionMode,
     type PermissionResult,
@@ -13,10 +14,12 @@ import {
 } from '@anthropic-ai/claude-agent-sdk';
 import { artifactInstructions } from '../artifacts.js';
 import { DEFAULT_EFFORT } from '../config.js';
-import { getRun, updateRun } from '../db.js';
+import { getRepo, getRun, updateRun } from '../db.js';
 import { probeUsage, readUsage } from './account.js';
 import { PromptQueue, sessionOptions } from './options.js';
 import { intentHooks, intentInstructions } from './intent.js';
+import { createdIssue, createdIssueInHistory } from './links.js';
+import { readAiTitle, wantsAiTitle } from './title.js';
 import { CONTEXT_HINTS, sessionMcp } from './scope.js';
 import type { AccountUsage, AskRequest, ImageAttachment, McpAction, McpServerInfo, McpStatus, ModelChoice, PermissionEvent, Run, SlashCommandInfo, UsageInfo } from '../../shared/protocol.js';
 
@@ -153,7 +156,7 @@ export class SessionManager extends EventEmitter<ManagerEvents> {
 
     private async start(runId: number): Promise<Run> {
         const run = getRun(runId);
-        if (!run) throw new Error(`onglet ${runId} introuvable`);
+        if (!run) throw new Error(`tab ${runId} not found`);
         const onlyMcp = await sessionMcp(run);
 
         const queue = new PromptQueue();
@@ -162,6 +165,8 @@ export class SessionManager extends EventEmitter<ManagerEvents> {
         let servers: Promise<string[]> | undefined;
         const mcpServers = (): Promise<string[]> => (servers ??= live.q.mcpServerStatus().then((list) => list.map((s) => s.name)));
         const intent = intentInstructions(run);
+        const hooks = intentHooks(run, mcpServers) ?? {};
+        if (run.type === 'chat') hooks.PostToolUse = [...(hooks.PostToolUse ?? []), this.issueLinkHook(live)];
         live.q = query({
             prompt: queue,
             options: sessionOptions({
@@ -174,7 +179,7 @@ export class SessionManager extends EventEmitter<ManagerEvents> {
                 includePartialMessages: true,
                 canUseTool: (tool, input) => this.decidePermission(live, tool, input),
                 appendSystemPrompt: [artifactInstructions(run.id), CONTEXT_HINTS, ...(intent ? [intent] : [])].join('\n\n'),
-                hooks: intentHooks(run, mcpServers),
+                hooks,
             }),
         });
         this.live.set(runId, live);
@@ -203,9 +208,15 @@ export class SessionManager extends EventEmitter<ManagerEvents> {
             try {
                 const history = await getSessionMessages(run.sessionId, { dir: run.cwd });
                 live.messages.push(...history.map(fromHistory));
+                // Chat qui a créé une issue avant d'être lié (avant la détection, ou session reprise).
+                const repo = run.type === 'chat' && run.issueNumber === null && run.repoId !== null ? getRepo(run.repoId) : undefined;
+                const created = repo ? createdIssueInHistory(repo, history) : undefined;
+                if (created !== undefined) this.patch(live, { issueNumber: created });
             } catch (error) {
-                this.emit('error', runId, `historique illisible : ${String(error)}`);
+                this.emit('error', runId, `unreadable history: ${String(error)}`);
             }
+            // Session reprise, ou chat ouvert avant que l'app reprenne les titres générés.
+            void this.adoptAiTitle(live, false);
         }
         void this.pump(live);
         return live.run;
@@ -213,7 +224,7 @@ export class SessionManager extends EventEmitter<ManagerEvents> {
 
     async prompt(runId: number, text: string, images: ImageAttachment[] = []): Promise<void> {
         const live = this.live.get(runId) ?? (await this.open(runId).then(() => this.live.get(runId)));
-        if (!live) throw new Error(`onglet ${runId} introuvable`);
+        if (!live) throw new Error(`tab ${runId} not found`);
         // `/mcp` : l'app affiche l'état des serveurs dans une fenêtre, rien n'entre dans la conversation.
         if (text.trim() === '/mcp' && images.length === 0) {
             await this.mcp(runId, 'status');
@@ -229,7 +240,47 @@ export class SessionManager extends EventEmitter<ManagerEvents> {
         const echo = { ...message, session_id: live.run.sessionId ?? '' } as SDKMessage;
         this.remember(live, echo);
         this.emit('sdk', runId, echo);
-        this.patch(live, { state: 'running' });
+        // Le premier message fait passer l'élément de l'accueil lié à l'onglet « en cours ».
+        this.patch(live, { state: 'running', ...(live.run.firstPromptAt ? {} : { firstPromptAt: new Date().toISOString() }) });
+    }
+
+    /**
+     * Envoie un prompt et attend la fin du tour : son texte final. Échoue si le tour se termine en
+     * erreur, si la session se ferme avant, ou au bout de `timeoutMs`.
+     */
+    async runTurn(runId: number, text: string, timeoutMs = 15 * 60_000): Promise<string> {
+        let cleanup = (): void => undefined;
+        const done = new Promise<string>((resolve, reject) => {
+            const onSdk = (id: number, message: SDKMessage): void => {
+                if (id !== runId || message.type !== 'result') return;
+                cleanup();
+                if (message.subtype === 'success' && !message.is_error) resolve(message.result);
+                else reject(new Error(message.subtype === 'success' ? message.result : `turn ended early (${message.subtype})`));
+            };
+            const onRun = (run: Run): void => {
+                if (run.id !== runId || (run.state !== 'closed' && run.state !== 'error')) return;
+                cleanup();
+                reject(new Error(run.lastError ?? 'the session closed before the end of the turn'));
+            };
+            const timer = setTimeout(() => {
+                cleanup();
+                reject(new Error('the turn took too long'));
+            }, timeoutMs);
+            cleanup = () => {
+                clearTimeout(timer);
+                this.off('sdk', onSdk);
+                this.off('run', onRun);
+            };
+            this.on('sdk', onSdk);
+            this.on('run', onRun);
+        });
+        try {
+            await this.prompt(runId, text);
+        } catch (error) {
+            cleanup();
+            throw error;
+        }
+        return done;
     }
 
     async interrupt(runId: number): Promise<void> {
@@ -253,12 +304,12 @@ export class SessionManager extends EventEmitter<ManagerEvents> {
     /** État des serveurs MCP de la session, après une action éventuelle (reconnexion, activation). */
     async mcp(runId: number, action: McpAction, server?: string): Promise<void> {
         const live = this.live.get(runId);
-        if (!live) throw new Error(`onglet ${runId} sans session`);
+        if (!live) throw new Error(`tab ${runId} has no session`);
         try {
             if (action === 'reconnect' && server) await live.q.reconnectMcpServer(server);
             else if ((action === 'enable' || action === 'disable') && server) await live.q.toggleMcpServer(server, action === 'enable');
         } catch (error) {
-            this.emit('error', runId, `MCP ${server ?? ''} : ${error instanceof Error ? error.message : String(error)}`);
+            this.emit('error', runId, `MCP ${server ?? ''}: ${error instanceof Error ? error.message : String(error)}`);
         }
         const servers = await live.q.mcpServerStatus();
         const status: McpStatus = {
@@ -288,7 +339,7 @@ export class SessionManager extends EventEmitter<ManagerEvents> {
     answer(runId: number, requestId: string, params: AnswerParams): void {
         const live = this.live.get(runId);
         const pending = live?.asks.get(requestId);
-        if (!live || !pending) throw new Error(`question ${requestId} introuvable`);
+        if (!live || !pending) throw new Error(`question ${requestId} not found`);
         live.asks.delete(requestId);
         if (params.allow) {
             const result: PermissionResult = { behavior: 'allow', updatedInput: params.updatedInput ?? pending.ask.input };
@@ -296,7 +347,7 @@ export class SessionManager extends EventEmitter<ManagerEvents> {
             if (pending.ask.tool === 'ExitPlanMode') result.updatedPermissions = [{ type: 'setMode', mode: 'acceptEdits', destination: 'session' }];
             pending.resolve(result);
         } else {
-            pending.resolve({ behavior: 'deny', message: params.message ?? 'Refusé par l\'utilisateur.' });
+            pending.resolve({ behavior: 'deny', message: params.message ?? 'Denied by the user.' });
         }
         this.emit('askResolved', runId, requestId);
         if (live.asks.size === 0) this.patch(live, { state: 'running' });
@@ -348,7 +399,7 @@ export class SessionManager extends EventEmitter<ManagerEvents> {
      */
     async reset(runId: number): Promise<Run> {
         const live = this.live.get(runId);
-        if (live && live.run.state === 'running') throw new Error('Claude travaille encore : interromps le tour avant de repartir de zéro.');
+        if (live && live.run.state === 'running') throw new Error('Claude is still working: interrupt the turn before starting over.');
         this.close(runId);
         updateRun(runId, { sessionId: null, costUsd: 0, lastError: null });
         const run = await this.open(runId);
@@ -362,7 +413,7 @@ export class SessionManager extends EventEmitter<ManagerEvents> {
         if (!live) return;
         this.live.delete(runId);
         live.queue.close();
-        for (const pending of live.asks.values()) pending.resolve({ behavior: 'deny', message: 'Session fermée.' });
+        for (const pending of live.asks.values()) pending.resolve({ behavior: 'deny', message: 'Session closed.' });
         live.asks.clear();
         try {
             live.q.close();
@@ -402,6 +453,26 @@ export class SessionManager extends EventEmitter<ManagerEvents> {
             this.patch(live, { state: 'waiting' });
             this.emit('ask', ask);
         });
+    }
+
+    /**
+     * Chat qui crée une issue dans son dépôt (`gh issue create`, MCP GitHub) : l'onglet est lié à
+     * cette issue, ce qui permet ensuite de l'implémenter sur place. Seulement la première.
+     */
+    private issueLinkHook(live: Live): HookCallbackMatcher {
+        return {
+            hooks: [
+                async (input) => {
+                    if (input.hook_event_name !== 'PostToolUse') return {};
+                    const run = live.run;
+                    if (run.type !== 'chat' || run.issueNumber !== null || run.repoId === null) return {};
+                    const repo = getRepo(run.repoId);
+                    const number = repo ? createdIssue(repo, input.tool_name, input.tool_input, input.tool_response) : undefined;
+                    if (number !== undefined && this.live.get(run.id) === live) this.patch(live, { issueNumber: number });
+                    return {};
+                },
+            ],
+        };
     }
 
     private remember(live: Live, message: SDKMessage): void {
@@ -452,6 +523,7 @@ export class SessionManager extends EventEmitter<ManagerEvents> {
                     this.patch(live, { permissionMode: message.permissionMode });
                 } else if (message.type === 'result') {
                     this.patch(live, { state: 'idle', costUsd: message.total_cost_usd });
+                    void this.adoptAiTitle(live);
                     void this.refreshUsage(live);
                     void this.refreshAccount();
                 } else if (message.type === 'rate_limit_event') {
@@ -468,6 +540,19 @@ export class SessionManager extends EventEmitter<ManagerEvents> {
             this.patch(live, { state: 'error', lastError: String(error) });
             this.emit('error', runId, String(error));
         }
+    }
+
+    /**
+     * Reprend le titre que Claude Code a généré pour la session (voir title.ts), si l'onglet porte
+     * encore son titre par défaut. Le titre s'écrit en parallèle du premier tour : s'il manque à la
+     * fin du tour, on regarde une seconde fois un peu plus tard.
+     */
+    private async adoptAiTitle(live: Live, retry = true): Promise<void> {
+        if (!wantsAiTitle(live.run) || !live.run.sessionId) return;
+        const title = await readAiTitle(live.run.sessionId, live.run.cwd);
+        if (this.live.get(live.run.id) !== live || !wantsAiTitle(live.run)) return;
+        if (title) this.patch(live, { title });
+        else if (retry) setTimeout(() => void this.adoptAiTitle(live, false), 8_000);
     }
 
     private patch(live: Live, patch: Partial<Run>): void {

@@ -9,6 +9,7 @@ import { resetRunStates } from './db.js';
 import { jobs } from './jobs.js';
 import { reviewWatcher } from './review.js';
 import { registerRoutes } from './routes.js';
+import { purgeHelperSessions } from './helperSessions.js';
 import { guardOrigin } from './security.js';
 import { sessions } from './sessions/manager.js';
 import { specWatcher } from './spec.js';
@@ -30,7 +31,7 @@ const webDist = fileURLToPath(new URL('../web/dist/', import.meta.url));
 if (existsSync(webDist)) {
     await app.register(fastifyStatic, { root: webDist, wildcard: false });
     app.setNotFoundHandler((request, reply) => {
-        if (request.raw.url?.startsWith('/api/')) return reply.code(404).send({ error: 'introuvable' });
+        if (request.raw.url?.startsWith('/api/')) return reply.code(404).send({ error: 'not found' });
         return reply.sendFile('index.html');
     });
 }
@@ -47,7 +48,8 @@ process.on('SIGTERM', shutdown);
 
 await app.listen({ host: HOST, port: PORT });
 sessions.startAccountPolling();
+void purgeHelperSessions().then((n) => n > 0 && app.log.info(`removed ${n} saved helper-model session${n === 1 ? '' : 's'}`));
 await reviewWatcher.start();
 await specWatcher.start();
 watchBatches();
-console.log(`Clauded GIT : http://${HOST}:${PORT}${existsSync(webDist) ? '' : '  (UI : lance aussi vite, ou npm run dev)'}`);
+console.log(`Clauded GIT: http://${HOST}:${PORT}${existsSync(webDist) ? '' : '  (UI: also start vite, or npm run dev)'}`);

@@ -13,30 +13,30 @@ export const COMPACT_SOON = 80_000;
 export const COMPACT_NOW = 150_000;
 
 const PART_LABELS: Record<string, string> = {
-    system_prompt: 'Prompt système',
-    system_tools: 'Outils intégrés',
-    mcp_tools: 'Outils MCP',
-    mcp_instructions: 'Instructions MCP',
-    custom_agents: 'Sous-agents',
-    memory_files: 'CLAUDE.md et mémoire',
+    system_prompt: 'System prompt',
+    system_tools: 'Built-in tools',
+    mcp_tools: 'MCP tools',
+    mcp_instructions: 'MCP instructions',
+    custom_agents: 'Subagents',
+    memory_files: 'CLAUDE.md and memory',
     skills: 'Skills',
     messages: 'Conversation',
 };
 const PART_HINTS: Record<string, string> = {
-    system_prompt: 'Prompt de Claude Code et consignes de l\'app (pages, économie de contexte)',
-    system_tools: 'Définitions des outils (Read, Edit, Bash, Agent…)',
-    mcp_tools: 'Outils MCP chargés (les autres sont différés : seul leur nom est listé)',
-    mcp_instructions: 'Texte d\'instructions fourni par chaque serveur MCP',
-    custom_agents: 'Description des sous-agents disponibles',
-    memory_files: 'CLAUDE.md du compte et du dépôt, mémoire automatique',
-    skills: 'Nom et description de chaque skill disponible',
-    messages: 'Tes messages, les réponses, les appels d\'outils et leurs résultats',
+    system_prompt: 'Claude Code prompt and app instructions (pages, context saving)',
+    system_tools: 'Tool definitions (Read, Edit, Bash, Agent…)',
+    mcp_tools: 'Loaded MCP tools (the others are deferred: only their name is listed)',
+    mcp_instructions: 'Instructions text provided by each MCP server',
+    custom_agents: 'Description of available subagents',
+    memory_files: 'Account and repo CLAUDE.md, auto memory',
+    skills: 'Name and description of each available skill',
+    messages: 'Your messages, the replies, tool calls and their results',
 };
 
 export function formatTokens(tokens: number): string {
     if (tokens < 1000) return `${tokens}`;
-    if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(tokens % 1_000_000 === 0 ? 0 : 1).replace('.', ',')} M`;
-    return `${(tokens / 1000).toFixed(tokens < 10_000 ? 1 : 0).replace('.', ',')} k`;
+    if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(tokens % 1_000_000 === 0 ? 0 : 1)} M`;
+    return `${(tokens / 1000).toFixed(tokens < 10_000 ? 1 : 0)} k`;
 }
 
 function level(tokens: number): 'ok' | 'soon' | 'now' {
@@ -59,10 +59,10 @@ export function ContextGauge({ usage, idle, onCompact, onClear }: { usage: Usage
     const biggest = Math.max(1, ...parts.map((p) => p.tokens));
     const advice =
         state === 'now'
-            ? 'Compacte maintenant (ou repars de zéro si la suite n\'a rien à voir) : chaque requête renvoie tout ce contexte.'
+            ? 'Compact now (or start over if what comes next is unrelated): every request sends this whole context.'
             : state === 'soon'
-              ? 'Compacte à la fin de la phase en cours (exploration finie, avant de coder, après une PR).'
-              : `Rien à faire. Compacter devient utile vers ${formatTokens(COMPACT_SOON)}.`;
+              ? 'Compact at the end of the current phase (exploration done, before coding, after a PR).'
+              : `Nothing to do. Compacting becomes useful around ${formatTokens(COMPACT_SOON)}.`;
 
     return (
         <Menu
@@ -70,7 +70,7 @@ export function ContextGauge({ usage, idle, onCompact, onClear }: { usage: Usage
             align="right"
             small
             closeOnClick={false}
-            title={`${context.tokens.toLocaleString('fr-FR')} tokens envoyés à chaque requête — cliquer pour le détail`}
+            title={`${context.tokens.toLocaleString('en-GB')} tokens sent with every request — click for details`}
             label={
                 <span className={`context-pill context-${state}`}>
                     <span className="context-bar" aria-hidden="true">
@@ -82,15 +82,15 @@ export function ContextGauge({ usage, idle, onCompact, onClear }: { usage: Usage
         >
             <div className="context-detail">
                 <div className="context-total">
-                    <strong>{context.tokens.toLocaleString('fr-FR')}</strong> tokens dans le contexte
+                    <strong>{context.tokens.toLocaleString('en-GB')}</strong> tokens in context
                     <span className="muted">
                         {' '}
-                        sur {formatTokens(context.max)} ({Math.round(context.percent)} %)
+                        of {formatTokens(context.max)} ({Math.round(context.percent)}%)
                     </span>
                 </div>
                 <div className="muted context-split">
-                    fixe {formatTokens(fixed)} · conversation {formatTokens(messages)}
-                    {context.autoCompactAt ? ` · compaction auto à ${formatTokens(context.autoCompactAt)}` : ''}
+                    fixed {formatTokens(fixed)} · conversation {formatTokens(messages)}
+                    {context.autoCompactAt ? ` · auto-compact at ${formatTokens(context.autoCompactAt)}` : ''}
                 </div>
                 <ul className="context-parts">
                     {parts.map((part) => (
@@ -105,7 +105,7 @@ export function ContextGauge({ usage, idle, onCompact, onClear }: { usage: Usage
                 </ul>
                 {context.memoryFiles && context.memoryFiles.length > 0 && (
                     <details className="context-files">
-                        <summary className="muted">Fichiers d'instructions chargés ({context.memoryFiles.length})</summary>
+                        <summary className="muted">Loaded instruction files ({context.memoryFiles.length})</summary>
                         {context.memoryFiles.map((file) => (
                             <div key={file.path} className="mono">
                                 {file.path.replace(/^\/Users\/[^/]+/, '~')} · {formatTokens(file.tokens)}
@@ -115,11 +115,11 @@ export function ContextGauge({ usage, idle, onCompact, onClear }: { usage: Usage
                 )}
                 <div className={`context-advice context-${state}`}>{advice}</div>
                 <div className="context-actions">
-                    <button className="small" disabled={!idle} onClick={onCompact} title="Résume la conversation (/compact) : garde les décisions, les fichiers touchés et ce qui reste à faire">
-                        Compacter
+                    <button className="small" disabled={!idle} onClick={onCompact} title="Summarise the conversation (/compact): keeps decisions, touched files and what is left to do">
+                        Compact
                     </button>
-                    <button className="small" disabled={!idle} onClick={onClear} title="Nouvelle conversation dans cet onglet (/clear), pour une tâche sans lien">
-                        Nouvelle conversation
+                    <button className="small" disabled={!idle} onClick={onClear} title="New conversation in this tab (/clear), for an unrelated task">
+                        New conversation
                     </button>
                 </div>
             </div>

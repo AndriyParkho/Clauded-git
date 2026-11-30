@@ -64,3 +64,20 @@ export async function listSkills(repoPath: string): Promise<SkillInfo[]> {
     const seen = new Set<string>();
     return lists.flat().filter((s) => !seen.has(s.name) && seen.add(s.name));
 }
+
+/** Dossier d'un skill (`core-review`, `plugin:skill`) tel qu'une session du dépôt le chargerait, s'il existe. */
+export async function skillDir(repoPath: string, name: string): Promise<string | undefined> {
+    const has = async (dir: string): Promise<boolean> => (await readText(join(dir, 'SKILL.md'))) !== null;
+    const [plugin, skill] = name.includes(':') ? name.split(':', 2) : [undefined, name];
+    if (!skill) return undefined;
+    if (plugin === undefined) {
+        for (const root of [join(repoPath, '.claude'), CLAUDE_DIR]) {
+            const dir = join(root, 'skills', skill);
+            if (await has(dir)) return dir;
+        }
+        return undefined;
+    }
+    const found = (await plugins().catch(() => [])).find((p) => p.name === plugin);
+    const dir = found && join(found.path, 'skills', skill);
+    return dir && (await has(dir)) ? dir : undefined;
+}

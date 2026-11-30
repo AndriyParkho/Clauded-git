@@ -52,7 +52,7 @@ export function BrunoButton({ repoId, path, label = 'Bruno' }: { repoId: number;
             className={`bruno-button ${active ? 'active' : ''}`}
             disabled={busy}
             onClick={() => void switchTo()}
-            title={active ? `Bruno pointe déjà sur ${path} (cliquer relance la commande)` : `Faire pointer Bruno sur ${path} : ${state.command.replaceAll('{path}', path)}`}
+            title={active ? `Bruno already points to ${path} (click to run the command again)` : `Point Bruno to ${path}: ${state.command.replaceAll('{path}', path)}`}
         >
             {busy ? `${label}…` : active ? `${label} ✓` : `${label} →`}
         </button>

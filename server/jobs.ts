@@ -25,6 +25,8 @@ export class JobRunner extends EventEmitter<{ job: [JobInfo] }> {
     /** Processus en cours par job, pour pouvoir l'arrêter. */
     private readonly children = new Map<string, ChildProcess>();
     private readonly stopped = new Set<string>();
+    /** Jobs de code de l'app (`task`) qu'on peut interrompre. */
+    private readonly aborts = new Map<string, AbortController>();
 
     listForRun(runId: number): JobInfo[] {
         return [...this.jobs.values()].filter((job) => job.runId === runId);
@@ -48,16 +50,21 @@ export class JobRunner extends EventEmitter<{ job: [JobInfo] }> {
      * Un job dont le travail est du code de l'app (pas une commande) : il écrit sa sortie avec `log`
      * et finit en échec s'il lève une erreur ou renvoie `false`.
      */
-    task(runId: number, name: string, work: (log: (text: string) => void) => Promise<boolean | void>): JobInfo {
-        const job: JobInfo = { id: randomUUID(), runId, name, status: 'running', code: null, startedAt: new Date().toISOString(), endedAt: null, output: '' };
+    task(runId: number, name: string, work: (log: (text: string) => void) => Promise<boolean | void>, options: { abort?: AbortController; dir?: string } = {}): JobInfo {
+        const job: JobInfo = { id: randomUUID(), runId, name, status: 'running', code: null, startedAt: new Date().toISOString(), endedAt: null, output: '', ...(options.dir ? { dir: options.dir } : {}) };
         this.jobs.set(job.id, job);
+        if (options.abort) this.aborts.set(job.id, options.abort);
         this.prune(runId);
         this.emit('job', { ...job });
+        const settle = (status: 'ok' | 'failed', code: number): void => {
+            this.aborts.delete(job.id);
+            this.finish(job, status, code);
+        };
         void work((text) => this.append(job, text.endsWith('\n') ? text : `${text}\n`)).then(
-            (ok) => this.finish(job, ok === false ? 'failed' : 'ok', ok === false ? 1 : 0),
+            (ok) => settle(ok === false ? 'failed' : 'ok', ok === false ? 1 : 0),
             (error: unknown) => {
-                this.append(job, `\n${error instanceof Error ? error.message : String(error)}\n`);
-                this.finish(job, 'failed', 1);
+                this.append(job, `\n${options.abort?.signal.aborted ? '(stopped)' : error instanceof Error ? error.message : String(error)}\n`);
+                settle('failed', 1);
             },
         );
         return job;
@@ -69,7 +76,7 @@ export class JobRunner extends EventEmitter<{ job: [JobInfo] }> {
             this.append(job, `${job.output ? '\n' : ''}$ ${label}\n`);
             const code = this.stopped.has(job.id) ? 130 : await this.runStep(job, step);
             if (code !== 0) {
-                if (this.stopped.has(job.id)) this.append(job, '\n(arrêté)\n');
+                if (this.stopped.has(job.id)) this.append(job, '\n(stopped)\n');
                 this.stopped.delete(job.id);
                 this.finish(job, 'failed', code);
                 return;
@@ -101,7 +108,7 @@ export class JobRunner extends EventEmitter<{ job: [JobInfo] }> {
 
     private append(job: JobInfo, text: string): void {
         job.output += text;
-        if (job.output.length > OUTPUT_LIMIT) job.output = `… (début tronqué)\n${job.output.slice(job.output.length - OUTPUT_LIMIT)}`;
+        if (job.output.length > OUTPUT_LIMIT) job.output = `… (beginning truncated)\n${job.output.slice(job.output.length - OUTPUT_LIMIT)}`;
         if (this.timers.has(job.id)) return;
         this.timers.set(
             job.id,
@@ -126,6 +133,11 @@ export class JobRunner extends EventEmitter<{ job: [JobInfo] }> {
     stop(id: string): boolean {
         const job = this.jobs.get(id);
         if (!job || job.status !== 'running') return false;
+        const abort = this.aborts.get(id);
+        if (abort) {
+            abort.abort();
+            return true;
+        }
         this.stopped.add(id);
         const child = this.children.get(id);
         if (child?.pid) {
@@ -150,7 +162,7 @@ export class JobRunner extends EventEmitter<{ job: [JobInfo] }> {
 
     /** À l'arrêt du serveur : rien ne doit survivre (les groupes détachés ne meurent pas seuls). */
     stopAll(): void {
-        for (const id of this.children.keys()) this.stop(id);
+        for (const id of [...this.children.keys(), ...this.aborts.keys()]) this.stop(id);
     }
 
     /** Ne garde que les derniers jobs d'un onglet. */

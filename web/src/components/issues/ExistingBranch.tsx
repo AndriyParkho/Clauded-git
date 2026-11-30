@@ -5,13 +5,13 @@ import { Modal } from '../Modal';
 import { withProgress } from '../Progress';
 import type { ExistingBranch } from '../../../../shared/protocol';
 
-const SOURCES: Record<ExistingBranch['source'], string> = { worktree: 'worktree déjà sorti', linked: 'branche liée sur GitHub', pr: 'branche de la PR', remote: 'branche distante au numéro de l\'issue' };
+const SOURCES: Record<ExistingBranch['source'], string> = { worktree: 'worktree already checked out', linked: 'branch linked on GitHub', pr: 'PR branch', remote: 'remote branch named after the issue number' };
 
 /** Ce qu'il y a sur la branche : commits, dernier commit, modifications locales, PR. */
 export function ExistingBranchInfo({ branch }: { branch: ExistingBranch }): ReactElement {
     const facts = [
-        branch.commits !== null ? `${branch.commits} commit${branch.commits > 1 ? 's' : ''}` : null,
-        branch.uncommitted > 0 ? `${branch.uncommitted} fichier${branch.uncommitted > 1 ? 's' : ''} modifié${branch.uncommitted > 1 ? 's' : ''} non commité${branch.uncommitted > 1 ? 's' : ''}` : null,
+        branch.commits !== null ? `${branch.commits} commit${branch.commits !== 1 ? 's' : ''}` : null,
+        branch.uncommitted > 0 ? `${branch.uncommitted} uncommitted changed file${branch.uncommitted !== 1 ? 's' : ''}` : null,
         branch.pr ? `PR #${branch.pr.number}${branch.pr.isDraft ? ' (draft)' : ''}` : null,
     ].filter(Boolean);
     return (
@@ -21,7 +21,7 @@ export function ExistingBranchInfo({ branch }: { branch: ExistingBranch }): Reac
                 {' '}
                 · {SOURCES[branch.source]}
                 {facts.length > 0 && ` · ${facts.join(', ')}`}
-                {branch.lastCommit && ` · dernier : ${branch.lastCommit}`}
+                {branch.lastCommit && ` · last: ${branch.lastCommit}`}
             </span>
         </span>
     );
@@ -29,7 +29,7 @@ export function ExistingBranchInfo({ branch }: { branch: ExistingBranch }): Reac
 
 /** Ouvre un onglet sur la branche (sans consigne), la question de point d'étape dans la saisie. */
 export async function openBranchChat(repoId: number, number: number): Promise<void> {
-    const { run, draft } = await withProgress(`Chat sur la branche de l'issue #${number}`, (opId) => api.branchChat(repoId, number, opId));
+    const { run, draft } = await withProgress(`Chat on the branch of issue #${number}`, (opId) => api.branchChat(repoId, number, opId), { keys: [`branch-chat:${repoId}:${number}`] });
     const store = useStore.getState();
     store.upsertRun(run);
     store.setDraft(run.id, draft);
@@ -49,9 +49,9 @@ export function ExistingBranchDialog({ number, branch, onChat, onImplement, onCl
     return (
         <Modal className="batch-modal" onClose={onClose}>
             <div className="batch-head">
-                <strong>#{number} a déjà une branche</strong>
+                <strong>#{number} already has a branch</strong>
                 <span className="spacer" />
-                <button className="small" onClick={onClose} title="Fermer">
+                <button className="small" onClick={onClose} title="Close">
                     ×
                 </button>
             </div>
@@ -59,17 +59,17 @@ export function ExistingBranchDialog({ number, branch, onChat, onImplement, onCl
                 <ExistingBranchInfo branch={branch} />
             </div>
             <p className="muted batch-intro">
-                Du travail a déjà été fait sur cette branche. Ouvre plutôt un chat dans son worktree pour faire le point (Claude regarde les commits, le diff et la PR, sans rien modifier), ou relance l'implémentation : elle
-                repart de ce qui existe.
+                Work has already been done on this branch. Open a chat in its worktree to take stock instead (Claude looks at the commits, the diff and the PR without changing anything), or restart the implementation: it
+                picks up from what exists.
             </p>
             <div className="batch-actions">
                 <span className="spacer" />
-                <button onClick={onClose}>Annuler</button>
-                <button onClick={onImplement} title="Session d'implémentation sur la branche existante, qui part du travail déjà fait">
-                    Reprendre l'implémentation
+                <button onClick={onClose}>Cancel</button>
+                <button onClick={onImplement} title="Implementation session on the existing branch, starting from the work already done">
+                    Resume the implementation
                 </button>
                 <button className="primary" onClick={onChat}>
-                    Ouvrir un chat sur la branche
+                    Open a chat on the branch
                 </button>
             </div>
         </Modal>

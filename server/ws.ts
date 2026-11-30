@@ -2,7 +2,9 @@ import type { FastifyInstance } from 'fastify';
 import type { WebSocket } from 'ws';
 import { batchEvents } from './batch.js';
 import { isEffort } from './config.js';
-import { getRun, listBatchItems, listRepos, listRuns } from './db.js';
+import { getRun, listBatchItems, listRepos, listRuns, setRunParents } from './db.js';
+import { issueEvents, knownParent } from './github.js';
+import { homeChanged, homeEvents, listHomeItems, setHomeParents } from './home.js';
 import { jobs } from './jobs.js';
 import { progressEvents } from './progress.js';
 import { reviewWatcher } from './review.js';
@@ -22,7 +24,22 @@ export function broadcast(message: ServerMessage): void {
 /** Branche les événements du gestionnaire de sessions sur tous les clients connectés. */
 export function wireSessionEvents(): void {
     sessions.on('sdk', (runId, message) => broadcast({ type: 'sdk', runId, message }));
-    sessions.on('run', (run) => broadcast({ type: 'run', run }));
+    sessions.on('run', (run) => {
+        // Onglet tout juste créé pour une issue déjà lue : il prend sa parente.
+        const seen = run.repoId !== null && run.issueNumber !== null && run.parentIssue === null ? knownParent(run.repoId, run.issueNumber) : undefined;
+        if (seen?.parent && run.repoId !== null) {
+            const [updated] = setRunParents(run.repoId, [seen]);
+            if (updated) run = updated;
+        }
+        broadcast({ type: 'run', run });
+        homeChanged(); // la colonne d'un élément suit l'état de son onglet
+    });
+    // Parentes lues sur GitHub : les onglets de leurs issues se regroupent sous elles dans le rail.
+    issueEvents.on('parents', (repoId, parents) => {
+        for (const run of setRunParents(repoId, parents)) sessions.emit('run', run);
+        setHomeParents(repoId, parents);
+    });
+    homeEvents.on('changed', () => broadcast({ type: 'home', items: listHomeItems() }));
     sessions.on('ask', (ask) => broadcast({ type: 'ask', ask }));
     sessions.on('askResolved', (runId, requestId) => broadcast({ type: 'askResolved', runId, requestId }));
     sessions.on('permission', (event) => broadcast({ type: 'permission', event }));
@@ -89,7 +106,7 @@ async function handle(message: ClientMessage, send: (message: ServerMessage) => 
             await sessions.setModel(message.runId, message.model);
             break;
         case 'setEffort':
-            if (!isEffort(message.effort)) throw new Error(`effort inconnu : ${String(message.effort)}`);
+            if (!isEffort(message.effort)) throw new Error(`unknown effort: ${String(message.effort)}`);
             await sessions.setEffort(message.runId, message.effort);
             break;
         case 'mcp':

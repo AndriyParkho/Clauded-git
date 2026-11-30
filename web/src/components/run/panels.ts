@@ -10,10 +10,10 @@ import type { Run } from '../../../../shared/protocol';
 export function repoRunPanels(run: Run): Array<{ panel: Panel; label: string; icon: IconName; keywords?: string }> {
     return [
         run.type === 'pr'
-            ? { panel: 'review', label: 'Afficher le diff et les brouillons de review', icon: 'code', keywords: 'review commentaires changements' }
-            : { panel: 'diff', label: 'Afficher le diff', icon: 'code', keywords: 'changements' },
-        ...(run.issueNumber !== null ? [{ panel: 'issue' as const, label: `Afficher l'issue #${run.issueNumber}`, icon: 'issue' as const }] : []),
-        { panel: 'pr', label: 'Afficher la branche et la PR', icon: 'pr', keywords: 'pull request checks commentaires description' },
-        { panel: 'jobs', label: 'Afficher les logs des commandes', icon: 'terminal', keywords: 'jobs sortie' },
+            ? { panel: 'review', label: 'Show the diff and review drafts', icon: 'code', keywords: 'review comments changes' }
+            : { panel: 'diff', label: 'Show the diff', icon: 'code', keywords: 'changes' },
+        ...(run.issueNumber !== null ? [{ panel: 'issue' as const, label: `Show issue #${run.issueNumber}`, icon: 'issue' as const }] : []),
+        { panel: 'pr', label: 'Show the branch and the PR', icon: 'pr', keywords: 'pull request checks comments description' },
+        { panel: 'jobs', label: 'Show command logs', icon: 'terminal', keywords: 'jobs output' },
     ];
 }

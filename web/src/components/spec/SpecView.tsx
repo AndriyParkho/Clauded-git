@@ -11,34 +11,36 @@ import { ViewSwitch } from '../ViewSwitch';
 import { SpecPlanPanel } from './SpecPlanPanel';
 import { chunkDiff, diffLines } from '../../../../shared/linediff';
 import type { Run, SpecFile } from '../../../../shared/protocol';
+import { retryAction, useRetry } from '../ErrorBox';
 
 const baseName = (path: string): string => path.split('/').at(-1) ?? path;
 
-const time = (iso: string): string => new Date(iso).toLocaleString('fr-FR', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+const time = (iso: string): string => new Date(iso).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 
 /** Charge le fichier de spec de l'onglet ; les écritures suivantes arrivent par websocket. */
 function useSpec(runId: number): SpecFile | undefined {
     const spec = useStore((s) => s.specs[runId]);
     const notify = useStore((s) => s.notify);
+    const [attempt, retry] = useRetry();
     useEffect(() => {
         api.spec(runId)
             .then((loaded) => useStore.setState((s) => ({ specs: { ...s.specs, [runId]: loaded } })))
-            .catch((e: unknown) => notify(String(e), runId));
-    }, [runId, notify]);
+            .catch((e: unknown) => notify(String(e), { runId, action: retryAction(retry) }));
+    }, [runId, notify, attempt, retry]);
     return spec;
 }
 
 function SpecDoc({ run, spec }: { run: Run; spec: SpecFile | undefined }): ReactElement {
-    if (!spec) return <div className="muted pad">chargement de la spec…</div>;
+    if (!spec) return <div className="muted pad">loading spec…</div>;
     if (spec.content === null) {
         return (
             <div className="muted pad">
-                <span className="mono">{spec.path}</span> n'existe pas encore. Décris ton idée dans le chat : Claude pose ses questions puis écrit la spec, qui s'affiche ici à chaque écriture.
+                <span className="mono">{spec.path}</span> doesn't exist yet. Describe your idea in the chat: Claude asks its questions, then writes the spec, which shows up here on every write.
             </div>
         );
     }
     return (
-        <QuoteSelection runId={run.id} source={baseName(spec.path)} placeholder="Ton commentaire sur ce passage" className="spec-doc">
+        <QuoteSelection runId={run.id} source={baseName(spec.path)} placeholder="Your comment on this passage" className="spec-doc">
             <Markdown text={spec.content} />
         </QuoteSelection>
     );
@@ -57,14 +59,15 @@ function SpecVersions({ spec }: { spec: SpecFile | undefined }): ReactElement {
     const fromId = from ?? versions.at(-2)?.id ?? null;
     const toId = to ?? latest ?? null;
 
+    const [attempt, retry] = useRetry();
     useEffect(() => {
         for (const id of [fromId, toId]) {
             if (id === null || contents[id] !== undefined) continue;
             api.specVersion(id)
                 .then(({ content }) => setContents((c) => ({ ...c, [id]: content })))
-                .catch((e: unknown) => notify(String(e)));
+                .catch((e: unknown) => notify(String(e), { action: retryAction(retry), key: `spec-version-${id}` }));
         }
-    }, [fromId, toId, contents, notify]);
+    }, [fromId, toId, contents, notify, attempt, retry]);
 
     const chunks = useMemo(() => {
         const before = fromId !== null ? contents[fromId] : undefined;
@@ -72,13 +75,13 @@ function SpecVersions({ spec }: { spec: SpecFile | undefined }): ReactElement {
         return before === undefined || after === undefined ? undefined : chunkDiff(diffLines(before, after));
     }, [fromId, toId, contents]);
 
-    if (!spec) return <div className="muted pad">chargement…</div>;
-    if (versions.length < 2) return <div className="muted pad">Une seule version pour l'instant : chaque écriture du fichier en ajoute une, à comparer ici.</div>;
+    if (!spec) return <div className="muted pad">loading…</div>;
+    if (versions.length < 2) return <div className="muted pad">Only one version so far: each write to the file adds one, to compare here.</div>;
 
     const label = (id: number): string => {
         const index = versions.findIndex((v) => v.id === id);
         const v = versions[index];
-        return v ? `v${index + 1} · ${time(v.at)} · ${v.lines} lignes${v.id === latest ? ' (actuelle)' : ''}` : '';
+        return v ? `v${index + 1} · ${time(v.at)} · ${v.lines} line${v.lines !== 1 ? 's' : ''}${v.id === latest ? ' (current)' : ''}` : '';
     };
 
     return (
@@ -107,18 +110,18 @@ function SpecVersions({ spec }: { spec: SpecFile | undefined }): ReactElement {
                             setTo(null);
                         }}
                     >
-                        dernier changement
+                        latest change
                     </button>
                 )}
             </div>
-            {!chunks && <div className="muted pad">chargement…</div>}
-            {chunks?.length === 1 && chunks[0]?.kind === 'skipped' && <div className="muted pad">Aucune différence.</div>}
+            {!chunks && <div className="muted pad">loading…</div>}
+            {chunks?.length === 1 && chunks[0]?.kind === 'skipped' && <div className="muted pad">No differences.</div>}
             {chunks && (
                 <div className="line-diff">
                     {chunks.map((chunk, i) =>
                         chunk.kind === 'skipped' ? (
                             <div key={i} className="line-diff-skip muted">
-                                ⋯ {chunk.count} ligne{chunk.count > 1 ? 's' : ''} inchangée{chunk.count > 1 ? 's' : ''}
+                                ⋯ {chunk.count} unchanged line{chunk.count !== 1 ? 's' : ''}
                             </div>
                         ) : (
                             chunk.lines.map((line, j) => (
@@ -162,7 +165,7 @@ export function SpecView({ run }: { run: Run }): ReactElement {
     const subtitle = spec && (
         <span className="muted mono">
             {baseName(spec.path)}
-            {lastWrite ? ` · écrit ${time(lastWrite)}` : ' · pas encore écrit'}
+            {lastWrite ? ` · written ${time(lastWrite)}` : ' · not written yet'}
         </span>
     );
 
@@ -182,9 +185,9 @@ export function SpecView({ run }: { run: Run }): ReactElement {
                         <div className="panel-head">
                             <span>
                                 {TITLES[panel]}
-                                {panel === 'spec' && <span className="muted spec-hint"> · sélectionne un passage pour le commenter</span>}
+                                {panel === 'spec' && <span className="muted spec-hint"> · select a passage to comment on it</span>}
                             </span>
-                            <button className="icon-button" onClick={() => setPanel(run.id, null)} title="Fermer le panneau" aria-label="Fermer le panneau">
+                            <button className="icon-button" onClick={() => setPanel(run.id, null)} title="Close the panel" aria-label="Close the panel">
                                 <Icon name="x" size={14} />
                             </button>
                         </div>

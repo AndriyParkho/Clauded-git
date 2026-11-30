@@ -101,9 +101,91 @@ export interface Run {
     env: InvestigationEnv | null;
     /** Où le rapport d'investigation a été publié (commentaire ou issue créée), s'il l'a été. */
     reportUrl: string | null;
+    /** Premier message envoyé dans l'onglet (passe son élément de l'accueil en cours). */
+    firstPromptAt: string | null;
+    /** Issue parente de son issue (regroupement dans le rail), notée à la lecture de l'issue. */
+    parentIssue: number | null;
+    parentTitle: string | null;
     createdAt: string;
     updatedAt: string;
 }
+
+/**
+ * Onglet qui porte l'implémentation d'une issue : `implement`, ou l'onglet PR qu'il devient une fois
+ * sa PR ouverte (il garde son issue ; un onglet de review d'une PR n'en a pas).
+ */
+export function isImplementation(run: Pick<Run, 'type' | 'issueNumber'>): boolean {
+    return run.type === 'implement' || (run.type === 'pr' && run.issueNumber !== null);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Page Accueil (SPEC-accueil.md)
+// ---------------------------------------------------------------------------------------------
+
+/** Genre d'un élément de l'accueil : décide de l'action au clic. */
+export type HomeKind = 'spec' | 'investigation' | 'question' | 'issue' | 'batch' | 'pr' | 'chat' | 'todo';
+export type HomeColumn = 'todo' | 'doing' | 'done';
+
+/**
+ * Ligne de l'accueil. `source: 'note'` : écrite par moi ; `run` : un onglet actif (ou fermé mais pas
+ * encore fait) qu'aucune note ne couvre.
+ */
+export interface HomeItem {
+    /** `note:<id>` ou `run:<id>`. */
+    key: string;
+    source: 'note' | 'run';
+    kind: HomeKind;
+    title: string;
+    /** Brouillon de premier message, placé dans la saisie du chat à son ouverture. */
+    draft: string | null;
+    /** Dépôts de la note : vide = aucun, plusieurs = tâche multi-dépôts. */
+    repoIds: number[];
+    issueNumber: number | null;
+    prNumber: number | null;
+    /** Spec existante que la note désigne. */
+    specRunId: number | null;
+    env: InvestigationEnv | null;
+    /** Onglet lancé depuis l'élément (ou l'onglet lui-même). */
+    runId: number | null;
+    column: HomeColumn;
+    /** En cours sans activité depuis plus de 3 jours. */
+    stale: boolean;
+    /** `analyzing` : le modèle classe la note ; `unclassified` : il a échoué ; `incomplete` : il manque l'issue ou la PR. */
+    status: 'analyzing' | 'unclassified' | 'incomplete' | null;
+    /** Dépôt que le modèle croit visé, différent de celui choisi. */
+    otherRepoId: number | null;
+    doneAt: string | null;
+    doneReason: string | null;
+    createdAt: string;
+    /** Dernière activité (onglet ou note). */
+    updatedAt: string;
+    /** Issue parente (projet) de son issue : regroupement sur l'accueil. `repoId` : dépôt de la parente. */
+    parent: { repoId: number; number: number; title: string | null } | null;
+}
+
+export interface NewHomeNote {
+    text: string;
+    draft?: string;
+    repoIds: number[];
+}
+
+export interface HomeItemPatch {
+    column?: HomeColumn;
+    kind?: HomeKind;
+    title?: string;
+    draft?: string | null;
+    repoIds?: number[];
+    issueNumber?: number | null;
+    prNumber?: number | null;
+    /** Accepte le dépôt proposé par le modèle. */
+    acceptOtherRepo?: boolean;
+}
+
+/** Ce que fait le clic sur un élément : ouvrir un onglet (avec un brouillon) ou aller sur une page. */
+export type HomeOpenResult =
+    | { action: 'run'; run: Run; draft?: string }
+    | { action: 'issue'; repoId: number; number: number }
+    | { action: 'none' };
 
 export type OpenApp = 'vscode' | 'finder' | 'terminal' | 'iterm';
 
@@ -223,6 +305,7 @@ export interface Issue extends IssueRef {
     labels: Array<{ name: string; color: string }>;
     comments: number;
     parent: number | null;
+    parentTitle: string | null;
     subIssues: IssueRef[];
     status: IssueStatus | null;
 }
@@ -273,6 +356,8 @@ export interface IssueDetailResponse {
     runs: Run[];
     sessions: SessionHistoryItem[];
     worktree: IssueWorktree | null;
+    /** Onglets des sous-issues du dépôt (fermés compris), pour l'avancement affiché sur la parente. */
+    subIssueRuns: Run[];
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -479,6 +564,20 @@ export interface SkillInfo {
     source: 'project' | 'user' | 'plugin';
 }
 
+/** `false-positives.md` du skill de review d'un dépôt : les remarques rejetées qu'il ne doit plus faire. */
+export interface FalsePositivesInfo {
+    skill: string;
+    path: string;
+    /** Nombre de lignes `- …` du fichier. */
+    count: number;
+}
+
+/** Ligne proposée pour un commentaire rejeté ; `duplicate` : elle est déjà dans le fichier. */
+export interface FalsePositiveSuggestion {
+    line: string;
+    duplicate: boolean;
+}
+
 /** Étape d'une opération longue (ouverture d'une PR, implémentation), affichée sous le loader. */
 export interface ProgressStep {
     label: string;
@@ -551,8 +650,27 @@ export interface BatchAnalysis {
     parents: Array<{ number: number; title: string; openSubIssues: number[]; otherRepoSubIssues: string[] }>;
     /** Implémentations en parallèle : limite et places occupées. */
     slots: { max: number; busy: number };
-    /** Issues qui ont déjà une branche avec du travail : écartées par défaut. */
-    existing: Array<{ number: number; branch: ExistingBranch }>;
+    /**
+     * Issues qui ont déjà une branche avec du travail : écartées par défaut. `runId` : son onglet
+     * d'implémentation existe (le relancer le rouvre simplement).
+     */
+    existing: Array<{ number: number; branch: ExistingBranch; runId?: number }>;
+    /** Quand l'analyse a été faite (elle est enregistrée et resservie telle quelle). */
+    analyzedAt?: string;
+    /** L'analyse comprend l'avis de Claude. */
+    claude?: boolean;
+    /** Retouches de l'utilisateur, enregistrées avec l'analyse. */
+    edits?: BatchEdits;
+    /** Issues apparues depuis l'analyse enregistrée (nouvelles sous-issues) : elle a été refaite. */
+    added?: number[];
+}
+
+/** Retouches du lot avant lancement : dépendances ajoutées ou ignorées, branches existantes reprises. */
+export interface BatchEdits {
+    manual: Array<{ issue: number; dependsOn: number }>;
+    /** Clés `issue<dependsOn` des dépendances ignorées. */
+    removed: string[];
+    resume: number[];
 }
 
 /** Une issue d'un lot qui attend ses dépendances (ou dont le lancement a échoué). */
@@ -565,6 +683,9 @@ export interface BatchItem {
     state: 'waiting' | 'failed';
     /** Ce qu'elle attend, ou l'erreur. */
     detail: string;
+    /** Issue parente (regroupement dans le rail et sur la page de la parente). */
+    parentIssue: number | null;
+    parentTitle: string | null;
     createdAt: string;
 }
 
@@ -592,6 +713,34 @@ export interface CleanupItem {
     warnings: string[];
     /** Sans risque de perte : cochée d'office. */
     safe: boolean;
+}
+
+/** One correction of the English coach: `from` (exact substring of the message) → `to`. */
+export interface EnglishFix {
+    from: string;
+    to: string;
+    why: string;
+}
+
+/** English coach review of the last message typed in a tab (see server/english.ts). */
+export interface EnglishReview {
+    runId: number;
+    at: string;
+    /** `ok`: nothing to fix; `corrected`: fixes applied; `translated`: not English, translated;
+     * `failed`: check failed, sent as written; `skipped`: not checked (slash command, no prose…). */
+    status: 'ok' | 'corrected' | 'translated' | 'failed' | 'skipped';
+    original: string;
+    /** What the agent received. */
+    sent: string;
+    fixes: EnglishFix[];
+    note?: string;
+}
+
+/** Worktrees de chaque dépôt (hors checkout principal), pour penser à nettoyer. */
+export interface WorktreeStats {
+    /** Seulement les dépôts qui en ont. */
+    repos: { repoId: number; count: number; /** Place sur disque ; null si illisible. */ bytes: number | null }[];
+    at: string;
 }
 
 export interface CleanupList {
@@ -704,6 +853,7 @@ export type ServerMessage =
     | { type: 'spec'; spec: SpecFile }
     | { type: 'specPlan'; plan: SpecPlan }
     | { type: 'batch'; items: BatchItem[] }
+    | { type: 'home'; items: HomeItem[] }
     | { type: 'account'; account: AccountUsage }
     | { type: 'sdk'; runId: number; message: SDKMessage }
     | { type: 'run'; run: Run }

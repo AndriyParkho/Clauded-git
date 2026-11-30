@@ -4,6 +4,7 @@ import { api } from '../api';
 import { useStore } from '../store';
 import { Modal } from './Modal';
 import type { CleanupList, Repo } from '../../../shared/protocol';
+import { ErrorBox, useRetry } from './ErrorBox';
 
 /** Chemin d'un worktree relatif au dépôt (`.worktrees/issue-12`). */
 function short(path: string, repo: Repo): string {
@@ -20,8 +21,11 @@ function CleanupDialog({ repo, onClose }: { repo: Repo; onClose: () => void }): 
     const [error, setError] = useState<string | null>(null);
     const [checked, setChecked] = useState<Set<string>>(new Set());
 
+    const [attempt, retry] = useRetry();
+
     useEffect(() => {
         let live = true;
+        setError(null);
         api.cleanup(repo.id)
             .then((result) => {
                 if (!live) return;
@@ -32,7 +36,7 @@ function CleanupDialog({ repo, onClose }: { repo: Repo; onClose: () => void }): 
         return () => {
             live = false;
         };
-    }, [repo.id]);
+    }, [repo.id, attempt]);
 
     const toggle = (id: string, on: boolean): void =>
         setChecked((s) => {
@@ -62,38 +66,38 @@ function CleanupDialog({ repo, onClose }: { repo: Repo; onClose: () => void }): 
         <Modal className="batch-modal cleanup-modal" onClose={onClose}>
             <div className="batch-head">
                 <strong>
-                    Nettoyer {repo.owner}/{repo.name}
+                    Clean up {repo.owner}/{repo.name}
                 </strong>
                 <span className="spacer" />
-                <button className="small" onClick={onClose} title="Fermer">
+                <button className="small" onClick={onClose} title="Close">
                     ×
                 </button>
             </div>
             <p className="muted batch-intro">
-                Worktrees et branches locales dont la PR est mergée, l'issue fermée, ou déjà mergés dans {list?.base ?? 'la base'}. Une PR encore ouverte et les branches de base ne sont jamais proposées. Les branches distantes ne sont pas
-                touchées.
+                Worktrees and local branches whose PR is merged, whose issue is closed, or already merged into {list?.base ?? 'the base'}. Branches with a PR still open and base branches are never offered. Remote branches are not
+                touched.
             </p>
             {!list && !error && (
                 <div className="batch-loading">
-                    <span className="spinner small" /> git fetch, lecture des PR et des issues sur GitHub…
+                    <span className="spinner small" /> git fetch, reading PRs and issues on GitHub…
                 </div>
             )}
-            {error && <div className="error pad">{error}</div>}
-            {list && list.items.length === 0 && <div className="muted pad">Rien à nettoyer ({list.kept} worktrees ou branches gardés).</div>}
+            {error && <ErrorBox error={error} onRetry={list ? undefined : retry} />}
+            {list && list.items.length === 0 && <div className="muted pad">Nothing to clean up ({list.kept} worktrees or branches kept).</div>}
             {list && list.items.length > 0 && (
                 <>
                     <div className="cleanup-select muted">
                         <button className="link small-link" onClick={() => setChecked(new Set(list.items.map((i) => i.id)))}>
-                            tout cocher
+                            select all
                         </button>
                         <button className="link small-link" onClick={() => setChecked(new Set(list.items.filter((i) => i.safe).map((i) => i.id)))}>
-                            sans risque seulement
+                            safe only
                         </button>
                         <button className="link small-link" onClick={() => setChecked(new Set())}>
-                            rien
+                            none
                         </button>
                         <span className="spacer" />
-                        {list.kept} gardés
+                        {list.kept} kept
                     </div>
                     <ul className="cleanup-list">
                         {list.items.map((item) => (
@@ -103,8 +107,8 @@ function CleanupDialog({ repo, onClose }: { repo: Repo; onClose: () => void }): 
                                     <span className="cleanup-what">
                                         {item.worktree && <span className="mono">{short(item.worktree, repo)}</span>}
                                         {item.worktree && item.branch && <span className="muted"> · </span>}
-                                        {item.branch && <span className="mono">{item.worktree ? item.branch : `branche ${item.branch}`}</span>}
-                                        {!item.branch && item.worktree && <span className="muted"> (détaché)</span>}
+                                        {item.branch && <span className="mono">{item.worktree ? item.branch : `branch ${item.branch}`}</span>}
+                                        {!item.branch && item.worktree && <span className="muted"> (detached)</span>}
                                     </span>
                                 </label>
                                 {item.issue && (
@@ -130,11 +134,11 @@ function CleanupDialog({ repo, onClose }: { repo: Repo; onClose: () => void }): 
                 </>
             )}
             <div className="batch-actions">
-                {risky > 0 && <span className="warn small-link">{risky} élément{risky > 1 ? 's' : ''} coché{risky > 1 ? 's' : ''} avec du travail non sauvegardé</span>}
+                {risky > 0 && <span className="warn small-link">{risky} selected item{risky !== 1 ? 's' : ''} with unsaved work</span>}
                 <span className="spacer" />
-                <button onClick={onClose}>Annuler</button>
-                <button className={risky > 0 ? 'danger' : 'primary'} disabled={!list || checked.size === 0 || starting} onClick={() => void run()} title="Tourne en tâche de fond ; la sortie se consulte à côté du bouton « Nettoyer »">
-                    Supprimer {checked.size}
+                <button onClick={onClose}>Cancel</button>
+                <button className={risky > 0 ? 'danger' : 'primary'} disabled={!list || checked.size === 0 || starting} onClick={() => void run()} title="Runs in the background; the output can be viewed next to the “Clean up” button">
+                    Delete {checked.size}
                 </button>
             </div>
         </Modal>
@@ -145,7 +149,7 @@ function CleanupDialog({ repo, onClose }: { repo: Repo; onClose: () => void }): 
  * Bouton « Nettoyer » d'un dépôt : ouvre la liste des worktrees et branches inutiles. La suppression
  * tourne en tâche de fond ; son état s'affiche à côté, et un clic montre sa sortie (en direct).
  */
-export function CleanupButton({ repo, label = 'Nettoyer…' }: { repo: Repo; label?: string }): ReactElement {
+export function CleanupButton({ repo, label = 'Clean up…' }: { repo: Repo; label?: string }): ReactElement {
     const [open, setOpen] = useState(false);
     const [showOutput, setShowOutput] = useState(false);
     const job = useStore((s) => {
@@ -155,19 +159,19 @@ export function CleanupButton({ repo, label = 'Nettoyer…' }: { repo: Repo; lab
     const running = job?.status === 'running';
     return (
         <span className="merge-integration">
-            <button className="small" disabled={running} onClick={() => setOpen(true)} title="Supprimer les worktrees et branches locales dont la PR est mergée ou l'issue fermée">
+            <button className="small" disabled={running} onClick={() => setOpen(true)} title="Delete worktrees and local branches whose PR is merged or whose issue is closed">
                 {label}
             </button>
             {job && (
-                <button className={`link small-link ${running ? '' : job.status === 'ok' ? 'ok' : 'error'}`} onClick={() => setShowOutput(true)} title="Voir ce que fait le nettoyage">
+                <button className={`link small-link ${running ? '' : job.status === 'ok' ? 'ok' : 'error'}`} onClick={() => setShowOutput(true)} title="See what the cleanup is doing">
                     {running ? (
                         <>
-                            <span className="spinner small" /> nettoyage en cours
+                            <span className="spinner small" /> cleaning up
                         </>
                     ) : job.status === 'ok' ? (
-                        '✓ nettoyé'
+                        '✓ cleaned up'
                     ) : (
-                        '✗ nettoyage avec erreurs'
+                        '✗ cleanup had errors'
                     )}
                 </button>
             )}
@@ -177,7 +181,7 @@ export function CleanupButton({ repo, label = 'Nettoyer…' }: { repo: Repo; lab
                     <div className="panel-head">
                         <span>
                             {job.name}
-                            {running ? ' · en cours' : ''}
+                            {running ? ' · running' : ''}
                         </span>
                         <button className="small" onClick={() => setShowOutput(false)}>
                             ×

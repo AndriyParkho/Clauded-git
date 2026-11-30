@@ -1,7 +1,7 @@
 import { DatabaseSync, type SQLInputValue, type SQLOutputValue } from 'node:sqlite';
 import type { EffortLevel, PermissionMode } from '@anthropic-ai/claude-agent-sdk';
 import { DB_PATH } from './config.js';
-import type { BatchItem, DraftLabel, InstallStatus, InvestigationEnv, Repo, ReviewDraft, ReviewEvent, Run, RunIntent, RunState, RunType } from '../shared/protocol.js';
+import type { BatchItem, DraftLabel, HomeColumn, HomeItem, HomeKind, InstallStatus, InvestigationEnv, Repo, ReviewDraft, ReviewEvent, Run, RunIntent, RunState, RunType } from '../shared/protocol.js';
 
 export const db = new DatabaseSync(DB_PATH);
 
@@ -83,6 +83,17 @@ db.exec(`
         PRIMARY KEY (repo_id, issue_number)
     );
 
+    -- Analyse des dépendances d'une sélection d'issues (JSON), resservie à la réouverture du lot.
+    -- issue_key : numéros triés, séparés par des virgules.
+    CREATE TABLE IF NOT EXISTS batch_analysis (
+        repo_id         INTEGER NOT NULL REFERENCES repo(id) ON DELETE CASCADE,
+        issue_key       TEXT NOT NULL,
+        data            TEXT NOT NULL,
+        edits           TEXT,
+        updated_at      TEXT NOT NULL,
+        PRIMARY KEY (repo_id, issue_key)
+    );
+
     -- Versions successives du fichier d'un onglet spec (une par écriture qui change le contenu).
     CREATE TABLE IF NOT EXISTS spec_version (
         id          INTEGER PRIMARY KEY,
@@ -100,6 +111,27 @@ db.exec(`
         imported_at     TEXT,
         imported_mtime  REAL
     );
+
+    -- Éléments de la page Accueil : notes, et onglets fermés pas encore faits (SPEC-accueil.md §10).
+    CREATE TABLE IF NOT EXISTS home_item (
+        id              INTEGER PRIMARY KEY,
+        key             TEXT UNIQUE,
+        source          TEXT NOT NULL,
+        kind            TEXT NOT NULL,
+        title           TEXT NOT NULL,
+        draft           TEXT,
+        repo_ids        TEXT NOT NULL DEFAULT '[]',
+        issue_number    INTEGER,
+        pr_number       INTEGER,
+        run_id          INTEGER REFERENCES run(id) ON DELETE SET NULL,
+        spec_run_id     INTEGER REFERENCES run(id) ON DELETE SET NULL,
+        payload         TEXT NOT NULL DEFAULT '{}',
+        col             TEXT,
+        done_at         TEXT,
+        done_reason     TEXT,
+        created_at      TEXT NOT NULL,
+        updated_at      TEXT NOT NULL
+    );
 `);
 
 // Migrations additives : une colonne manquante est ajoutée, jamais supprimée.
@@ -113,10 +145,17 @@ const RUN_MIGRATIONS: Array<[column: string, definition: string]> = [
     ['intent', 'TEXT'],
     ['env', 'TEXT'],
     ['report_url', 'TEXT'],
+    ['first_prompt_at', 'TEXT'],
+    ['parent_issue', 'INTEGER'],
+    ['parent_title', 'TEXT'],
 ];
 const runColumns = new Set(db.prepare('PRAGMA table_info(run)').all().map((row) => String(row.name)));
 for (const [column, definition] of RUN_MIGRATIONS) {
     if (!runColumns.has(column)) db.exec(`ALTER TABLE run ADD COLUMN ${column} ${definition}`);
+}
+const batchColumns = new Set(db.prepare('PRAGMA table_info(batch_item)').all().map((row) => String(row.name)));
+for (const [column, definition] of [['parent_issue', 'INTEGER'], ['parent_title', 'TEXT']] as const) {
+    if (!batchColumns.has(column)) db.exec(`ALTER TABLE batch_item ADD COLUMN ${column} ${definition}`);
 }
 
 type Row = Record<string, SQLOutputValue>;
@@ -210,6 +249,9 @@ function toRun(row: Row): Run {
         intent: str(row.intent) as RunIntent | null,
         env: str(row.env) as InvestigationEnv | null,
         reportUrl: str(row.report_url),
+        firstPromptAt: str(row.first_prompt_at),
+        parentIssue: numOrNull(row.parent_issue),
+        parentTitle: str(row.parent_title),
         createdAt: text(row.created_at),
         updatedAt: text(row.updated_at),
     };
@@ -275,6 +317,8 @@ export function insertRun(run: NewRun): Run {
 }
 
 const RUN_COLUMNS: Partial<Record<keyof Run, string>> = {
+    type: 'type',
+    cwd: 'cwd',
     title: 'title',
     sessionId: 'session_id',
     state: 'state',
@@ -291,19 +335,39 @@ const RUN_COLUMNS: Partial<Record<keyof Run, string>> = {
     installStatus: 'install_status',
     lastError: 'last_error',
     archived: 'archived',
+    intent: 'intent',
+    env: 'env',
     reportUrl: 'report_url',
+    firstPromptAt: 'first_prompt_at',
+    parentIssue: 'parent_issue',
+    parentTitle: 'parent_title',
 };
+
+/**
+ * Onglets qui portent l'implémentation d'une issue : `implement`, et l'onglet PR qu'il devient une
+ * fois sa PR ouverte (il garde son issue, contrairement à un onglet de review d'une PR).
+ */
+const IMPLEMENTATION = "(type = 'implement' OR (type = 'pr' AND issue_number IS NOT NULL))";
 
 /** L'onglet d'implémentation d'une issue, s'il existe. */
 export function findImplementRun(repoId: number, issueNumber: number): Run | undefined {
-    const row = db.prepare("SELECT * FROM run WHERE repo_id = ? AND issue_number = ? AND type = 'implement' ORDER BY created_at DESC").get(repoId, issueNumber);
+    const row = db.prepare(`SELECT * FROM run WHERE repo_id = ? AND issue_number = ? AND ${IMPLEMENTATION} ORDER BY created_at DESC`).get(repoId, issueNumber);
     return row ? toRun(row) : undefined;
 }
 
 /** Le dernier onglet d'implémentation sorti sur une branche (celle d'une PR, par exemple). */
 export function findImplementRunByBranch(repoId: number, branch: string): Run | undefined {
-    const row = db.prepare("SELECT * FROM run WHERE repo_id = ? AND branch = ? AND type = 'implement' ORDER BY archived, created_at DESC").get(repoId, branch);
+    const row = db.prepare(`SELECT * FROM run WHERE repo_id = ? AND branch = ? AND ${IMPLEMENTATION} ORDER BY archived, created_at DESC`).get(repoId, branch);
     return row ? toRun(row) : undefined;
+}
+
+/** Onglets de plusieurs issues (fermés compris), les plus récents d'abord. */
+export function listRunsForIssues(repoId: number, issueNumbers: number[]): Run[] {
+    if (issueNumbers.length === 0) return [];
+    return db
+        .prepare(`SELECT * FROM run WHERE repo_id = ? AND issue_number IN (${issueNumbers.map(() => '?').join(',')}) ORDER BY updated_at DESC`)
+        .all(repoId, ...issueNumbers)
+        .map(toRun);
 }
 
 export function listRunsForIssue(repoId: number, issueNumber: number): Run[] {
@@ -340,9 +404,9 @@ export function findRunBySession(sessionId: string): Run | undefined {
     return row ? toRun(row) : undefined;
 }
 
-/** Le dernier onglet de review d'une PR, s'il existe. */
+/** Le dernier onglet de review d'une PR, s'il existe (pas celui de l'implémentation devenu onglet PR). */
 export function findPrRun(repoId: number, prNumber: number): Run | undefined {
-    const row = db.prepare("SELECT * FROM run WHERE repo_id = ? AND pr_number = ? AND type = 'pr' ORDER BY created_at DESC").get(repoId, prNumber);
+    const row = db.prepare("SELECT * FROM run WHERE repo_id = ? AND pr_number = ? AND type = 'pr' AND issue_number IS NULL ORDER BY created_at DESC").get(repoId, prNumber);
     return row ? toRun(row) : undefined;
 }
 
@@ -417,7 +481,7 @@ export function insertDraft(repoId: number, prNumber: number, draft: NewDraft): 
 /** Modifier un brouillon le fait passer à « moi » : un nouvel import de Claude ne l'écrasera plus. */
 export function updateDraft(id: number, patch: Partial<Pick<ReviewDraft, 'body' | 'label' | 'line' | 'startLine' | 'side'>>): void {
     const current = db.prepare('SELECT * FROM review_draft WHERE id = ?').get(id);
-    if (!current) throw new Error(`brouillon ${id} introuvable`);
+    if (!current) throw new Error(`draft ${id} not found`);
     const draft = { ...toDraft(current), ...patch };
     db.prepare("UPDATE review_draft SET body = ?, label = ?, line = ?, start_line = ?, side = ?, source = 'me' WHERE id = ?").run(draft.body, draft.label, draft.line, draft.startLine, draft.side, id);
 }
@@ -443,6 +507,17 @@ export function clearDrafts(repoId: number, prNumber: number): void {
     db.prepare('DELETE FROM review_draft WHERE repo_id = ? AND pr_number = ?').run(repoId, prNumber);
 }
 
+/** Supprime des brouillons choisis (envoyés au chat, par exemple). */
+export function deleteDrafts(repoId: number, prNumber: number, ids: number[]): void {
+    const remove = db.prepare('DELETE FROM review_draft WHERE id = ? AND repo_id = ? AND pr_number = ?');
+    for (const id of ids) remove.run(id, repoId, prNumber);
+}
+
+/** Rattache à une autre clé les brouillons d'une clé (commentaires d'un onglet passés à sa PR). */
+export function moveDrafts(repoId: number, from: number, to: number): number {
+    return Number(db.prepare('UPDATE review_draft SET pr_number = ? WHERE repo_id = ? AND pr_number = ?').run(to, repoId, from).changes);
+}
+
 /** Au démarrage, aucune session n'est vivante : tous les onglets repartent de `closed`. */
 export function resetRunStates(): void {
     db.prepare("UPDATE run SET state = 'closed' WHERE state <> 'closed'").run();
@@ -461,6 +536,8 @@ function toBatchItem(row: Row): BatchItem {
         planMode: num(row.plan_mode) === 1,
         state: text(row.state) as BatchItem['state'],
         detail: text(row.detail),
+        parentIssue: numOrNull(row.parent_issue),
+        parentTitle: str(row.parent_title),
         createdAt: text(row.created_at),
     };
 }
@@ -475,15 +552,61 @@ export function getBatchItem(repoId: number, issueNumber: number): BatchItem | u
     return row ? toBatchItem(row) : undefined;
 }
 
-export function saveBatchItem(item: Omit<BatchItem, 'createdAt'>): void {
+export function saveBatchItem(item: Omit<BatchItem, 'createdAt' | 'parentIssue' | 'parentTitle'> & Partial<Pick<BatchItem, 'parentIssue' | 'parentTitle'>>): void {
+    // Parente inconnue (échec avant lecture de l'issue) : celle déjà enregistrée est gardée.
     db.prepare(
-        `INSERT INTO batch_item (repo_id, issue_number, title, depends_on, plan_mode, state, detail, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT (repo_id, issue_number) DO UPDATE SET title = excluded.title, depends_on = excluded.depends_on, plan_mode = excluded.plan_mode, state = excluded.state, detail = excluded.detail`,
-    ).run(item.repoId, item.issueNumber, item.title, JSON.stringify(item.dependsOn), item.planMode ? 1 : 0, item.state, item.detail, now());
+        `INSERT INTO batch_item (repo_id, issue_number, title, depends_on, plan_mode, state, detail, parent_issue, parent_title, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (repo_id, issue_number) DO UPDATE SET title = excluded.title, depends_on = excluded.depends_on, plan_mode = excluded.plan_mode, state = excluded.state, detail = excluded.detail,
+             parent_issue = COALESCE(excluded.parent_issue, batch_item.parent_issue), parent_title = COALESCE(excluded.parent_title, batch_item.parent_title)`,
+    ).run(item.repoId, item.issueNumber, item.title, JSON.stringify(item.dependsOn), item.planMode ? 1 : 0, item.state, item.detail, item.parentIssue ?? null, item.parentTitle ?? null, now());
+}
+
+/**
+ * Note la parente des issues lues : les onglets de ces issues qui ne la portaient pas encore sont
+ * mis à jour (regroupement par parente dans le rail). Rend les onglets modifiés.
+ */
+export function setRunParents(repoId: number, parents: Array<{ issue: number; parent: number | null; title: string | null }>): Run[] {
+    const changed: Run[] = [];
+    const update = db.prepare(
+        `UPDATE run SET parent_issue = ?, parent_title = ? WHERE repo_id = ? AND issue_number = ? AND (parent_issue IS NOT ? OR parent_title IS NOT ?) RETURNING *`,
+    );
+    for (const p of parents) for (const row of update.all(p.parent, p.title, repoId, p.issue, p.parent, p.title)) changed.push(toRun(row));
+    return changed;
 }
 
 export function deleteBatchItem(repoId: number, issueNumber: number): void {
     db.prepare('DELETE FROM batch_item WHERE repo_id = ? AND issue_number = ?').run(repoId, issueNumber);
+}
+
+/** Analyse enregistrée d'une sélection d'issues (JSON brut, interprété par `server/dependencies.ts`). */
+export interface BatchAnalysisRow {
+    issueKey: string;
+    data: string;
+    edits: string | null;
+    updatedAt: string;
+}
+
+const BATCH_ANALYSIS_TTL_DAYS = 30;
+
+/** Analyses enregistrées d'un dépôt, les plus récentes d'abord. */
+export function listBatchAnalyses(repoId: number): BatchAnalysisRow[] {
+    return db
+        .prepare('SELECT * FROM batch_analysis WHERE repo_id = ? ORDER BY updated_at DESC')
+        .all(repoId)
+        .map((row) => ({ issueKey: text(row.issue_key), data: text(row.data), edits: str(row.edits), updatedAt: text(row.updated_at) }));
+}
+
+export function saveBatchAnalysis(repoId: number, issueKey: string, data: string, edits: string | null): void {
+    db.prepare(
+        `INSERT INTO batch_analysis (repo_id, issue_key, data, edits, updated_at) VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT (repo_id, issue_key) DO UPDATE SET data = excluded.data, edits = excluded.edits, updated_at = excluded.updated_at`,
+    ).run(repoId, issueKey, data, edits, now());
+    db.prepare(`DELETE FROM batch_analysis WHERE updated_at < ?`).run(new Date(Date.now() - BATCH_ANALYSIS_TTL_DAYS * 86_400_000).toISOString());
+}
+
+/** Retouches seules ; sans effet si l'analyse n'est pas enregistrée. */
+export function saveBatchEdits(repoId: number, issueKey: string, edits: string): void {
+    db.prepare('UPDATE batch_analysis SET edits = ? WHERE repo_id = ? AND issue_key = ?').run(edits, repoId, issueKey);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -537,4 +660,141 @@ export function saveSpecPlanRow(runId: number, row: SpecPlanRow): void {
         `INSERT INTO spec_plan (run_id, repo_id, data, imported_at, imported_mtime) VALUES (?, ?, ?, ?, ?)
          ON CONFLICT (run_id) DO UPDATE SET repo_id = excluded.repo_id, data = excluded.data, imported_at = excluded.imported_at, imported_mtime = excluded.imported_mtime`,
     ).run(runId, row.repoId, row.data, row.importedAt, row.importedMtime);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Page Accueil : notes et onglets gardés
+// ---------------------------------------------------------------------------------------------
+
+/** Ligne brute de `home_item` ; la colonne affichée est calculée par `server/home.ts`. */
+export interface HomeRow {
+    id: number;
+    key: string;
+    source: 'note' | 'run';
+    kind: HomeKind;
+    title: string;
+    draft: string | null;
+    repoIds: number[];
+    issueNumber: number | null;
+    prNumber: number | null;
+    runId: number | null;
+    specRunId: number | null;
+    payload: HomePayload;
+    /** Colonne choisie à la main (`null` : calculée). */
+    col: HomeColumn | null;
+    doneAt: string | null;
+    doneReason: string | null;
+    createdAt: string;
+    updatedAt: string;
+}
+
+/** Champs annexes d'une note, en JSON. */
+export interface HomePayload {
+    env?: InvestigationEnv | null;
+    status?: HomeItem['status'];
+    otherRepoId?: number | null;
+    /** Parente de l'issue de la note (`null` : vérifiée, sans parente), regroupement sur l'accueil. */
+    parent?: { number: number; title: string | null } | null;
+}
+
+function toHomeRow(row: Row): HomeRow {
+    return {
+        id: num(row.id),
+        key: text(row.key),
+        source: text(row.source) === 'run' ? 'run' : 'note',
+        kind: text(row.kind) as HomeKind,
+        title: text(row.title),
+        draft: str(row.draft),
+        repoIds: JSON.parse(text(row.repo_ids) || '[]') as number[],
+        issueNumber: numOrNull(row.issue_number),
+        prNumber: numOrNull(row.pr_number),
+        runId: numOrNull(row.run_id),
+        specRunId: numOrNull(row.spec_run_id),
+        payload: JSON.parse(text(row.payload) || '{}') as HomePayload,
+        col: str(row.col) as HomeColumn | null,
+        doneAt: str(row.done_at),
+        doneReason: str(row.done_reason),
+        createdAt: text(row.created_at),
+        updatedAt: text(row.updated_at),
+    };
+}
+
+export function listHomeRows(): HomeRow[] {
+    return db.prepare('SELECT * FROM home_item ORDER BY created_at').all().map(toHomeRow);
+}
+
+export function getHomeRow(key: string): HomeRow | undefined {
+    const row = db.prepare('SELECT * FROM home_item WHERE key = ?').get(key);
+    return row ? toHomeRow(row) : undefined;
+}
+
+export type NewHomeRow = Pick<HomeRow, 'source' | 'kind' | 'title'> & Partial<Pick<HomeRow, 'draft' | 'repoIds' | 'issueNumber' | 'prNumber' | 'runId' | 'specRunId' | 'payload'>> & { key?: string };
+
+/** Insère une ligne ; sans `key`, c'est une note (`note:<id>`). */
+export function insertHomeRow(input: NewHomeRow): HomeRow {
+    const at = now();
+    const result = db
+        .prepare(
+            `INSERT INTO home_item (key, source, kind, title, draft, repo_ids, issue_number, pr_number, run_id, spec_run_id, payload, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+            input.key ?? null,
+            input.source,
+            input.kind,
+            input.title,
+            input.draft ?? null,
+            JSON.stringify(input.repoIds ?? []),
+            input.issueNumber ?? null,
+            input.prNumber ?? null,
+            input.runId ?? null,
+            input.specRunId ?? null,
+            JSON.stringify(input.payload ?? {}),
+            at,
+            at,
+        );
+    const id = Number(result.lastInsertRowid);
+    const key = input.key ?? `note:${id}`;
+    if (!input.key) db.prepare('UPDATE home_item SET key = ? WHERE id = ?').run(key, id);
+    return getHomeRow(key) as HomeRow;
+}
+
+const HOME_COLUMNS: Partial<Record<keyof HomeRow, string>> = {
+    kind: 'kind',
+    title: 'title',
+    draft: 'draft',
+    repoIds: 'repo_ids',
+    issueNumber: 'issue_number',
+    prNumber: 'pr_number',
+    runId: 'run_id',
+    specRunId: 'spec_run_id',
+    payload: 'payload',
+    col: 'col',
+    doneAt: 'done_at',
+    doneReason: 'done_reason',
+};
+
+export function updateHomeRow(key: string, patch: Partial<HomeRow>): HomeRow | undefined {
+    const sets: string[] = [];
+    const values: SQLInputValue[] = [];
+    for (const [field, column] of Object.entries(HOME_COLUMNS) as Array<[keyof HomeRow, string]>) {
+        const value = patch[field];
+        if (value === undefined) continue;
+        sets.push(`${column} = ?`);
+        values.push(field === 'repoIds' || field === 'payload' ? JSON.stringify(value) : (value as SQLInputValue));
+    }
+    if (sets.length === 0) return getHomeRow(key);
+    sets.push('updated_at = ?');
+    values.push(now(), key);
+    db.prepare(`UPDATE home_item SET ${sets.join(', ')} WHERE key = ?`).run(...values);
+    return getHomeRow(key);
+}
+
+/** Données annexes seules, sans toucher à la date d'activité (tri et « il y a » de l'accueil). */
+export function setHomePayload(key: string, payload: HomePayload): void {
+    db.prepare('UPDATE home_item SET payload = ? WHERE key = ?').run(JSON.stringify(payload), key);
+}
+
+export function deleteHomeRow(key: string): void {
+    db.prepare('DELETE FROM home_item WHERE key = ?').run(key);
 }

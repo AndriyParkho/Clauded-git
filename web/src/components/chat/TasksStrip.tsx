@@ -12,7 +12,7 @@ export function useBackgroundTasks(run: Run): BackgroundTask[] {
     return Object.values(tasks).filter((t) => t.background);
 }
 
-const KINDS: Record<string, string> = { local_agent: 'sous-agent', local_bash: 'commande', local_workflow: 'workflow', mcp_task: 'tâche MCP' };
+const KINDS: Record<string, string> = { local_agent: 'subagent', local_bash: 'command', local_workflow: 'workflow', mcp_task: 'MCP task' };
 
 function elapsed(since: number, now: number): string {
     const s = Math.max(0, Math.round((now - since) / 1000));
@@ -35,15 +35,15 @@ export function TasksStrip({ run }: { run: Run }): ReactElement | null {
     return (
         <div className="tasks-strip">
             <div className="tasks-strip-head">
-                <span className="spinner small" /> {tasks.length} tâche{tasks.length > 1 ? 's' : ''} en arrière-plan
-                {run.state !== 'running' && <span className="muted"> · Claude reprend la main quand {tasks.length > 1 ? 'elles terminent' : 'elle termine'}</span>}
+                <span className="spinner small" /> {tasks.length} background task{tasks.length !== 1 ? 's' : ''}
+                {run.state !== 'running' && <span className="muted"> · Claude takes over again when {tasks.length !== 1 ? 'they finish' : 'it finishes'}</span>}
             </div>
             {tasks.map((task) => (
                 <div key={task.id} className="tasks-strip-row">
                     <span className="muted">{task.agent ?? KINDS[task.type] ?? task.type}</span>
                     <span className="tasks-strip-desc">{task.summary ?? task.description}</span>
                     <span className="muted mono">
-                        {task.toolUses > 0 && `${task.toolUses} outil${task.toolUses > 1 ? 's' : ''} · `}
+                        {task.toolUses > 0 && `${task.toolUses} tool${task.toolUses !== 1 ? 's' : ''} · `}
                         {task.lastTool && `${task.lastTool} · `}
                         {elapsed(task.startedAt, now)}
                     </span>

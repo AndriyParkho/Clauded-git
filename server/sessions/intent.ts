@@ -68,12 +68,12 @@ export function intentHooks(run: Run, mcpServers: () => Promise<string[]>): Part
                             const args = (input.tool_input ?? {}) as { file_path?: string; notebook_path?: string };
                             const path = args.file_path ?? args.notebook_path;
                             if (path && inside(path, artifacts)) return {};
-                            return deny(`Onglet en lecture seule (${run.intent}) : tu ne modifies pas le code. Écris seulement dans ${artifacts}/ (rapport, pages). Propose les changements dans ta réponse ou dans le rapport.`);
+                            return deny(`Read-only tab (${run.intent}): you do not modify the code. Write only in ${artifacts}/ (report, pages). Propose changes in your answer or in the report.`);
                         }
                         if (env && tool.startsWith('mcp__')) {
                             const server = input.mcp_server?.name ?? tool.slice(5).split('__')[0] ?? '';
                             if (blockedForEnv(server, env, await mcpServers().catch(() => []))) {
-                                return deny(`Investigation en ${env} : le serveur MCP « ${server} » est celui d'un autre environnement. Utilise ${env === 'prod' ? 'le serveur sans suffixe -prelive' : 'son jumeau -prelive'}.`);
+                                return deny(`Investigation in ${env}: the MCP server "${server}" belongs to another environment. Use ${env === 'prod' ? 'the server without the -prelive suffix' : 'its -prelive twin'}.`);
                             }
                         }
                         return {};
@@ -88,26 +88,26 @@ export function intentHooks(run: Run, mcpServers: () => Promise<string[]>): Part
 export function intentInstructions(run: Run): string | undefined {
     if (run.intent === 'question') {
         return [
-            '# Question sur le code',
+            '# Question about the code',
             '',
-            "Cet onglet sert à comprendre le code, pas à le modifier. Réponds en lisant (Read, Grep, Glob, sous-agent Explore pour les recherches larges), avec des références `fichier:ligne`. Réponses courtes et directes.",
-            "Ne modifie aucun fichier du dépôt (Edit et Write sont bloqués, sauf dans le dossier d'artifacts) et ne lance aucune commande qui change quelque chose.",
+            "This tab is for understanding the code, not changing it. Answer by reading (Read, Grep, Glob, an Explore subagent for broad searches), with `file:line` references. Keep answers short and direct.",
+            "Do not modify any file in the repository (Edit and Write are blocked, except in the artifacts folder) and do not run any command that changes anything.",
         ].join('\n');
     }
     if (run.intent !== 'investigation') return undefined;
     const env = run.env ?? 'prod';
-    const link = run.issueNumber !== null ? ` lié à l'issue #${run.issueNumber}` : run.prNumber !== null ? ` lié à la PR #${run.prNumber}` : '';
+    const link = run.issueNumber !== null ? ` linked to issue #${run.issueNumber}` : run.prNumber !== null ? ` linked to PR #${run.prNumber}` : '';
     const mcp =
         env === 'prod'
-            ? 'Serveurs MCP : ceux de prod (les serveurs `*-prelive` sont bloqués).'
-            : "Serveurs MCP : ceux de prelive (`*-prelive`) ; un serveur qui a un jumeau `*-prelive` est bloqué, ceux sans jumeau restent utilisables.";
+            ? 'MCP servers: the prod ones (`*-prelive` servers are blocked).'
+            : "MCP servers: the prelive ones (`*-prelive`); a server that has a `*-prelive` twin is blocked, those without a twin remain usable.";
     return [
-        `# Investigation (environnement : ${env})`,
+        `# Investigation (environment: ${env})`,
         '',
-        `Cet onglet sert à investiguer un problème${link} dans l'environnement **${env}**. Tu cherches à comprendre, tu ne corriges pas :`,
-        "- Lecture seule : ne modifie aucun fichier du dépôt (Edit et Write sont bloqués, sauf dans le dossier d'artifacts), et ne lance aucune commande qui change un état (déploiement, écriture en base, redémarrage, push, migration, purge…). Si une telle action te semble nécessaire, propose-la sans l'exécuter.",
-        `- Sources : logs, métriques, alarmes, traces, puis le code du dépôt pour relier ce que tu observes au comportement. ${mcp}`,
-        '- Méthode : énonce tes hypothèses, cherche des preuves pour ou contre (requêtes et extraits de logs horodatés), construis une chronologie. Distingue ce qui est établi de ce qui est supposé. Borne tes requêtes dans le temps pour garder les résultats courts.',
-        `- Rapport : quand tu as conclu, ou quand on te le demande, écris-le en Markdown dans \`${reportPath(run.id)}\` (réécris le même fichier pour le mettre à jour). Un titre \`# …\` qui résume le problème en une ligne (il peut devenir le titre d'une issue), puis : Contexte, Constat (avec les preuves), Cause (ou hypothèses restantes), Impact, Correctif proposé (fichiers et changements, sans les appliquer), Pour vérifier. Il sera publié sur GitHub : ni secret, ni donnée personnelle.`,
+        `This tab is for investigating a problem${link} in the **${env}** environment. You are trying to understand, not to fix:`,
+        "- Read-only: do not modify any file in the repository (Edit and Write are blocked, except in the artifacts folder), and do not run any command that changes state (deployment, database write, restart, push, migration, purge…). If such an action seems necessary, propose it without running it.",
+        `- Sources: logs, metrics, alarms, traces, then the repository code to connect what you observe to the behaviour. ${mcp}`,
+        '- Method: state your hypotheses, look for evidence for or against them (queries and timestamped log excerpts), build a timeline. Distinguish what is established from what is assumed. Bound your queries in time to keep results short.',
+        `- Report: when you have reached a conclusion, or when asked, write it in Markdown to \`${reportPath(run.id)}\` (rewrite the same file to update it). A \`# …\` heading that sums up the problem in one line (it may become an issue title), then: Context, Findings (with evidence), Cause (or remaining hypotheses), Impact, Proposed fix (files and changes, without applying them), How to verify. It will be published on GitHub: no secrets, no personal data.`,
     ].join('\n');
 }

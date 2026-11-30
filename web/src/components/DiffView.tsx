@@ -1,5 +1,5 @@
 import '../styles/diff.css';
-import type { ReactElement, ReactNode } from 'react';
+import type { MouseEvent, ReactElement, ReactNode } from 'react';
 import { createContext, Fragment, memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { DiffFile, DiffHunk } from '../../../shared/diff';
 import type { DraftSide, ReviewDraft } from '../../../shared/protocol';
@@ -9,14 +9,15 @@ import { useHighlight, type Highlighted } from './diffHighlight';
 /** Au-delà, un fichier est replié par défaut (sauf s'il porte des brouillons). */
 const LARGE_FILE_LINES = 400;
 
-/** Une ligne du diff où ancrer un commentaire. */
-export type Anchor = { path: string; side: DraftSide; line: number };
+/** Une ligne (ou une plage, de `startLine` à `line`) du diff où ancrer un commentaire. */
+export type Anchor = { path: string; side: DraftSide; line: number; startLine?: number | null };
 
 /** Ce qu'il faut pour commenter le diff (review d'une PR) ; sans, le diff est en lecture seule. */
 export interface DiffDrafts {
     drafts: ReviewDraft[];
     adding: Anchor | null;
-    onAdd: (anchor: Anchor) => void;
+    /** `extend` : Maj+clic, étend la ligne en cours de commentaire jusqu'à celle-ci (même fichier, même côté). */
+    onAdd: (anchor: Anchor, extend: boolean) => void;
     renderDraft: (draft: ReviewDraft) => ReactElement;
     renderNew: (anchor: Anchor) => ReactElement;
 }
@@ -100,7 +101,7 @@ function HunkHeader({ header }: { header: string }): ReactElement {
     );
 }
 
-const STATUS: Record<string, string> = { added: 'nouveau', deleted: 'supprimé', renamed: 'renommé' };
+const STATUS: Record<string, string> = { added: 'new', deleted: 'deleted', renamed: 'renamed' };
 
 /** Brouillons d'un fichier rangés par ligne (`RIGHT:12`, `LEFT:7`), dans l'ordre de la review. */
 function indexDrafts(drafts: ReviewDraft[], path: string): Map<string, ReviewDraft[]> {
@@ -148,6 +149,17 @@ function codeCell(className: string, text: string, html: string | undefined): Re
     return html ? <td className={className} dangerouslySetInnerHTML={{ __html: html }} /> : <td className={className}>{text || ' '}</td>;
 }
 
+interface NumHandlers {
+    down: (e: MouseEvent) => void;
+    enter: () => void;
+}
+
+/** Ligne où a commencé le glisser sur les numéros (un seul à la fois, bouton encore enfoncé). */
+let dragOrigin: { path: string; side: DraftSide; line: number } | null = null;
+const endDrag = (): void => {
+    dragOrigin = null;
+};
+
 interface BodyProps {
     file: DiffFile;
     review: DiffDrafts | undefined;
@@ -164,16 +176,46 @@ const FileBody = memo(function FileBody({ file, review, adding, mode }: BodyProp
     const drafts = useMemo(() => (allDrafts ? indexDrafts(allDrafts, file.path) : null), [allDrafts, file.path]);
     const split = useMemo(() => (mode === 'split' ? file.hunks.map(pairLines) : null), [file, mode]);
 
-    if (file.binary) return <div className="muted pad">fichier binaire</div>;
-    if (file.hunks.length === 0) return <div className="muted pad">pas de contenu (fichier vide ou renommé sans changement)</div>;
+    if (file.binary) return <div className="muted pad">binary file</div>;
+    if (file.hunks.length === 0) return <div className="muted pad">no content (empty file, or renamed without changes)</div>;
 
     // Largeur des colonnes de numéros selon le plus grand numéro du fichier.
     const numWidth = `${String(info.maxLine).length + 2}ch`;
     const at = (side: DraftSide, line: number | null): ReviewDraft[] => (line === null ? NO_DRAFTS : (drafts?.get(`${side}:${line}`) ?? NO_DRAFTS));
     const isAdding = (side: DraftSide, line: number | null): boolean => line !== null && adding !== null && adding.path === file.path && adding.side === side && adding.line === line;
-    const commentAt = (side: DraftSide, line: number | null): (() => void) | undefined => (review && line !== null ? () => review.onAdd({ path: file.path, side, line }) : undefined);
-    const numCell = (className: string, line: number | null, comment: (() => void) | undefined): ReactElement => (
-        <td className={`diff-num ${className} ${comment ? 'clickable' : ''}`} onClick={comment} title={comment ? 'Commenter cette ligne' : undefined}>
+    const inRange = (side: DraftSide, line: number | null): boolean =>
+        line !== null && adding !== null && adding.path === file.path && adding.side === side && line >= (adding.startLine ?? adding.line) && line <= adding.line;
+    // Clic sur un numéro : commente la ligne ; glisser jusqu'à un autre numéro (même côté) : la plage,
+    // comme sur GitHub ; Maj+clic étend la sélection en cours.
+    const commentAt = (side: DraftSide, line: number | null): NumHandlers | undefined => {
+        if (!review || line === null) return undefined;
+        return {
+            down: (e) => {
+                if (e.button !== 0) return;
+                e.preventDefault(); // pas de sélection de texte pendant le glisser
+                if (e.shiftKey) {
+                    review.onAdd({ path: file.path, side, line }, true);
+                    return;
+                }
+                dragOrigin = { path: file.path, side, line };
+                window.addEventListener('mouseup', endDrag, { once: true });
+                review.onAdd({ path: file.path, side, line }, false);
+            },
+            enter: () => {
+                if (!dragOrigin || dragOrigin.path !== file.path || dragOrigin.side !== side) return;
+                const start = Math.min(dragOrigin.line, line);
+                const end = Math.max(dragOrigin.line, line);
+                review.onAdd({ path: file.path, side, line: end, startLine: start < end ? start : null }, false);
+            },
+        };
+    };
+    const numCell = (className: string, line: number | null, comment: NumHandlers | undefined): ReactElement => (
+        <td
+            className={`diff-num ${className} ${comment ? 'clickable' : ''}`}
+            onMouseDown={comment?.down}
+            onMouseEnter={comment?.enter}
+            title={comment ? 'Comment on this line (drag or Shift+click: several lines)' : undefined}
+        >
             {line ?? ''}
         </td>
     );
@@ -221,7 +263,7 @@ const FileBody = memo(function FileBody({ file, review, adding, mode }: BodyProp
                                 const rightKind = right?.kind ?? 'empty';
                                 return (
                                     <Fragment key={r}>
-                                        <tr className="diff-line split">
+                                        <tr className={`diff-line split ${inRange('LEFT', leftLine) || inRange('RIGHT', rightLine) ? 'selected' : ''}`}>
                                             {numCell(leftKind, leftLine, commentAt('LEFT', leftLine))}
                                             <td className={`diff-sign ${leftKind}`}>{leftKind === 'del' ? '−' : ''}</td>
                                             {left ? codeCell(`diff-code ${leftKind}`, left.text, highlighted?.[h]?.[row.left!]) : <td className="diff-code empty" />}
@@ -263,7 +305,7 @@ const FileBody = memo(function FileBody({ file, review, adding, mode }: BodyProp
                             const comment = commentAt(side, number);
                             return (
                                 <Fragment key={i}>
-                                    <tr className={`diff-line ${line.kind}`}>
+                                    <tr className={`diff-line ${line.kind} ${inRange(side, number) ? 'selected' : ''}`}>
                                         {numCell('', line.oldLine, side === 'LEFT' ? comment : undefined)}
                                         {numCell('', line.newLine, side === 'RIGHT' ? comment : undefined)}
                                         <td className="diff-sign">{line.kind === 'add' ? '+' : line.kind === 'del' ? '−' : ''}</td>
@@ -358,9 +400,9 @@ export const FileDiff = memo(function FileDiff({ file, review, reveal, mode = 'u
                     <Counts added={info.added} removed={info.removed} />
                 </button>
                 {onSeen && (
-                    <label className="diff-seen" title={seen ? 'Marquer comme non vu' : 'Marquer comme vu : le fichier se replie'}>
+                    <label className="diff-seen" title={seen ? 'Mark as not viewed' : 'Mark as viewed: the file collapses'}>
                         <input type="checkbox" checked={seen} onChange={(e) => onSeen(file, e.target.checked)} />
-                        vu
+                        viewed
                     </label>
                 )}
             </div>
@@ -380,7 +422,7 @@ export function DiffSummary({ files }: { files: DiffFile[] }): ReactElement {
     );
     return (
         <span className="diff-summary muted">
-            {files.length} fichier{files.length > 1 ? 's' : ''} <Counts added={total.added} removed={total.removed} />
+            {files.length} file{files.length !== 1 ? 's' : ''} <Counts added={total.added} removed={total.removed} />
         </span>
     );
 }
@@ -427,10 +469,10 @@ function buildTree(files: DiffFile[]): TreeDir {
 }
 
 const STATUS_MARK: Record<DiffFile['status'], { mark: string; title: string }> = {
-    added: { mark: 'A', title: 'nouveau' },
-    deleted: { mark: 'D', title: 'supprimé' },
-    renamed: { mark: 'R', title: 'renommé' },
-    modified: { mark: 'M', title: 'modifié' },
+    added: { mark: 'A', title: 'new' },
+    deleted: { mark: 'D', title: 'deleted' },
+    renamed: { mark: 'R', title: 'renamed' },
+    modified: { mark: 'M', title: 'modified' },
 };
 
 interface TreeProps {
@@ -470,7 +512,7 @@ function TreeLevel({ dir, depth, ...props }: TreeProps & { dir: TreeDir; depth: 
                         className={`tree-row tree-file ${props.active === file.path ? 'active' : ''} ${seen ? 'seen' : ''}`}
                         style={pad(14)}
                         onClick={() => props.onPick(file.path)}
-                        title={`${file.path} (${status.title}${seen ? ', vu' : ''})`}
+                        title={`${file.path} (${status.title}${seen ? ', viewed' : ''})`}
                     >
                         <span className={`tree-status ${file.status}`}>{status.mark}</span>
                         <span className="tree-name">{file.path.slice(file.path.lastIndexOf('/') + 1)}</span>
@@ -596,7 +638,7 @@ export function DiffBrowser({ files: incoming, review, before }: { files: DiffFi
                 ? {
                       drafts: reviewDrafts ?? NO_DRAFTS,
                       adding: null,
-                      onAdd: (anchor) => latest.current?.onAdd(anchor),
+                      onAdd: (anchor, extend) => latest.current?.onAdd(anchor, extend),
                       renderDraft: (draft) => latest.current!.renderDraft(draft),
                       renderNew: (anchor) => latest.current!.renderNew(anchor),
                   }
@@ -728,54 +770,54 @@ export function DiffBrowser({ files: incoming, review, before }: { files: DiffFi
     }, [scrollBox]);
 
     const seenCount = seen.size;
-    const seenLabel = `${seenCount}/${files.length} vu${seenCount > 1 ? 's' : ''}`;
+    const seenLabel = `${seenCount}/${files.length} viewed`;
 
     return (
         <div className="diff-browser">
             {treeOpen ? (
                 <nav ref={treeBox} className="diff-tree" style={treeWidth === undefined ? undefined : { width: treeWidth }}>
-                    <ResizeHandle sizeKey="diff-tree" current={() => treeBox.current?.offsetWidth ?? 232} min={160} max={520} direction={1} label="Largeur de la liste des fichiers" className="edge-right" />
+                    <ResizeHandle sizeKey="diff-tree" current={() => treeBox.current?.offsetWidth ?? 232} min={160} max={520} direction={1} label="File list width" className="edge-right" />
                     <div className="diff-tree-head">
                         <span>
-                            Fichiers <span className="muted">{shown.length === files.length ? files.length : `${shown.length}/${files.length}`}</span>
+                            Files <span className="muted">{shown.length === files.length ? files.length : `${shown.length}/${files.length}`}</span>
                         </span>
                         {files.length > 0 && (
-                            <span className={`diff-tree-seen ${seenCount === files.length ? 'done' : ''}`} title="Fichiers marqués comme vus">
+                            <span className={`diff-tree-seen ${seenCount === files.length ? 'done' : ''}`} title="Files marked as viewed">
                                 {seenLabel}
                             </span>
                         )}
                         <span className="spacer" />
-                        <button className="small" onClick={toggleTree} title="Replier la liste des fichiers">
+                        <button className="small" onClick={toggleTree} title="Collapse the file list">
                             ◂
                         </button>
                     </div>
-                    <input className="diff-tree-filter" placeholder="Filtrer…" value={filter} onChange={(e) => setFilter(e.target.value)} />
+                    <input className="diff-tree-filter" placeholder="Filter…" value={filter} onChange={(e) => setFilter(e.target.value)} />
                     <div className="diff-tree-list">
                         <TreeLevel dir={tree} depth={0} active={active} collapsed={collapsed} comments={comments} seen={seen} onToggle={toggleDir} onPick={pick} />
-                        {shown.length === 0 && <div className="muted pad">aucun fichier</div>}
+                        {shown.length === 0 && <div className="muted pad">no files</div>}
                     </div>
                 </nav>
             ) : (
-                <button className="diff-tree-rail" onClick={toggleTree} title="Afficher la liste des fichiers">
-                    ▸<span>Fichiers ({files.length})</span>
+                <button className="diff-tree-rail" onClick={toggleTree} title="Show the file list">
+                    ▸<span>Files ({files.length})</span>
                 </button>
             )}
             <div className="diff-main">
                 <div className="diff-toolbar">
                     {!treeOpen && files.length > 0 && <span className="muted">{seenLabel}</span>}
                     <span className="spacer" />
-                    <div className="segmented" role="group" aria-label="Affichage du diff">
-                        <button className={mode === 'unified' ? 'active' : ''} aria-pressed={mode === 'unified'} onClick={() => changeMode('unified')} title="Une seule colonne : suppressions et ajouts à la suite">
-                            Unifié
+                    <div className="segmented" role="group" aria-label="Diff layout">
+                        <button className={mode === 'unified' ? 'active' : ''} aria-pressed={mode === 'unified'} onClick={() => changeMode('unified')} title="Single column: deletions and additions in sequence">
+                            Unified
                         </button>
-                        <button className={mode === 'split' ? 'active' : ''} aria-pressed={mode === 'split'} onClick={() => changeMode('split')} title="Ancienne version à gauche, nouvelle à droite">
-                            Côte à côte
+                        <button className={mode === 'split' ? 'active' : ''} aria-pressed={mode === 'split'} onClick={() => changeMode('split')} title="Old version on the left, new on the right">
+                            Side by side
                         </button>
                     </div>
                 </div>
                 <div className="review-files" ref={setScroller} onScroll={onScroll}>
                     {before}
-                    {files.length === 0 && <div className="muted pad">Diff vide.</div>}
+                    {files.length === 0 && <div className="muted pad">Empty diff.</div>}
                     <LazyContext.Provider value={observe}>
                         {ordered.map((file) => (
                             <FileDiff

@@ -8,27 +8,27 @@ import type { RateWindow } from '../../../shared/protocol';
 
 export function timeAgo(timestamp: number): string {
     const minutes = Math.round((Date.now() - timestamp) / 60_000);
-    if (minutes < 1) return 'à l\'instant';
-    if (minutes < 60) return `il y a ${minutes} min`;
+    if (minutes < 1) return 'just now';
+    if (minutes < 60) return `${minutes} min ago`;
     const hours = Math.round(minutes / 60);
-    if (hours < 48) return `il y a ${hours} h`;
-    return `il y a ${Math.round(hours / 24)} j`;
+    if (hours < 48) return `${hours} h ago`;
+    return `${Math.round(hours / 24)} d ago`;
 }
 
 function resetIn(target: Date): string {
     const minutes = Math.round((target.getTime() - Date.now()) / 60_000);
-    if (minutes <= 0) return 'maintenant';
-    if (minutes < 60) return `dans ${minutes} min`;
+    if (minutes <= 0) return 'now';
+    if (minutes < 60) return `in ${minutes} min`;
     const hours = Math.floor(minutes / 60);
-    if (hours < 48) return `dans ${hours} h ${String(minutes % 60).padStart(2, '0')}`;
-    return `dans ${Math.floor(hours / 24)} j ${hours % 24} h`;
+    if (hours < 48) return `in ${hours} h ${String(minutes % 60).padStart(2, '0')}`;
+    return `in ${Math.floor(hours / 24)} d ${hours % 24} h`;
 }
 
 /** « 18:30 » si c'est aujourd'hui, sinon « mar. 18 nov. 09:00 ». */
 function resetDate(target: Date): string {
-    const time = target.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
+    const time = target.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
     if (target.toDateString() === new Date().toDateString()) return time;
-    return `${target.toLocaleDateString('fr-FR', { weekday: 'short', day: 'numeric', month: 'short' })} ${time}`;
+    return `${target.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })} ${time}`;
 }
 
 /** Re-rendu périodique pour que les comptes à rebours restent justes. */
@@ -60,10 +60,10 @@ function Gauge({ window }: { window: RateWindow }): ReactElement {
                 <span className="gauge-bar">
                     <span className={`gauge-fill ${level}`} style={{ width: `${Math.min(percent ?? 0, 100)}%` }} />
                 </span>
-                <span className={`gauge-value ${level}`}>{percent === null ? '—' : `${percent} %`}</span>
+                <span className={`gauge-value ${level}`}>{percent === null ? '—' : `${percent}%`}</span>
             </div>
             {reset && (
-                <div className="gauge-reset muted" title={reset.toLocaleString('fr-FR')}>
+                <div className="gauge-reset muted" title={reset.toLocaleString('en-GB')}>
                     reset {resetDate(reset)} · {resetIn(reset)}
                 </div>
             )}
@@ -88,27 +88,27 @@ export function UsageDetails(): ReactElement {
     return (
         <div className="usage">
             <div className="usage-head">
-                <span className="usage-title">Consommation{account?.subscription ? ` · ${account.subscription}` : ''}</span>
-                <button className="small" data-keep-open="1" onClick={refresh} disabled={refreshing} title="Relire la consommation maintenant">
+                <span className="usage-title">Usage{account?.subscription ? ` · ${account.subscription}` : ''}</span>
+                <button className="small" data-keep-open="1" onClick={refresh} disabled={refreshing} title="Refresh usage now">
                     {refreshing ? '…' : <Icon name="refresh" size={13} />}
                 </button>
             </div>
-            {!account && <div className="muted gauge-note">lecture en cours…</div>}
-            {account && !account.available && !account.error && <div className="muted gauge-note">pas de limites de forfait (clé d'API, Bedrock ou Vertex)</div>}
+            {!account && <div className="muted gauge-note">loading…</div>}
+            {account && !account.available && !account.error && <div className="muted gauge-note">no plan limits (API key, Bedrock or Vertex)</div>}
             {account?.windows.map((window) => <Gauge key={window.label} window={window} />)}
             {account?.extra && (
                 <div className="muted gauge-note">
-                    extra : {account.extra.used ?? 0}
+                    extra: {account.extra.used ?? 0}
                     {account.extra.limit !== null ? ` / ${account.extra.limit}` : ''}
                     {account.extra.currency ? ` ${account.extra.currency}` : ''}
                 </div>
             )}
             {account?.error && (
                 <div className="error gauge-note" title={account.error}>
-                    lecture impossible : {account.error}
+                    could not read: {account.error}
                 </div>
             )}
-            {account && <div className="muted gauge-note">mis à jour {timeAgo(new Date(account.at).getTime())}</div>}
+            {account && <div className="muted gauge-note">updated {timeAgo(new Date(account.at).getTime())}</div>}
         </div>
     );
 }
@@ -118,9 +118,9 @@ export function UsageButton(): ReactElement {
     const account = useStore((s) => s.account);
     const windows = account?.windows ?? [];
     const worst = Math.max(-1, ...windows.map((w) => percentOf(w) ?? -1));
-    const summary = windows.map((w) => `${w.label} ${percentOf(w) ?? '—'} %`).join(' · ');
+    const summary = windows.map((w) => `${w.label} ${percentOf(w) ?? '—'}%`).join(' · ');
     return (
-        <Menu icon="gauge" title={summary || 'Consommation du compte'} className={`usage-menu ${levelOf(worst < 0 ? null : worst)}`} closeOnClick={false}>
+        <Menu icon="gauge" title={summary || 'Account usage'} className={`usage-menu ${levelOf(worst < 0 ? null : worst)}`} closeOnClick={false}>
             <UsageDetails />
         </Menu>
     );

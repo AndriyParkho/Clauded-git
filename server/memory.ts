@@ -1,6 +1,6 @@
 import { mkdir, readdir, stat, writeFile } from 'node:fs/promises';
-import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import { CLAUDE_HOME, projectSlug } from './claudeHome.js';
 import { getRepo, getRun } from './db.js';
 import { exec } from './exec.js';
 import { sessions } from './sessions/manager.js';
@@ -11,11 +11,6 @@ import type { MemoryFile, MemoryInfo } from '../shared/protocol.js';
  * L'app liste à la place les fichiers de mémoire de l'onglet : ceux que la session a chargés, plus
  * les emplacements habituels (même vides) pour pouvoir les créer ou les ouvrir.
  */
-
-const CLAUDE_HOME = process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), '.claude');
-
-/** Dossier de projet de Claude Code pour un chemin : `/a/b_c.d` → `-a-b-c-d`. */
-const projectSlug = (path: string): string => resolve(path).replace(/[^a-zA-Z0-9]/g, '-');
 
 async function exists(path: string): Promise<boolean> {
     return stat(path).then(
@@ -31,7 +26,7 @@ function scopeOf(path: string, autoDirs: string[]): MemoryFile['scope'] {
 
 export async function memoryInfo(runId: number): Promise<MemoryInfo> {
     const run = getRun(runId);
-    if (!run) throw new Error('onglet introuvable');
+    if (!run) throw new Error('tab not found');
     const repo = run.repoId !== null ? getRepo(run.repoId) : undefined;
     // Un worktree a son propre dossier de projet ; celui du dépôt principal est listé aussi.
     const roots = [...new Set([run.cwd, ...(repo ? [repo.path] : [])])];
@@ -61,11 +56,11 @@ export async function memoryInfo(runId: number): Promise<MemoryInfo> {
 export async function openMemoryFile(runId: number, path: string): Promise<void> {
     const target = resolve(path);
     const { files } = await memoryInfo(runId);
-    if (!files.some((f) => f.path === target)) throw new Error(`fichier hors de la mémoire de l'onglet : ${path}`);
+    if (!files.some((f) => f.path === target)) throw new Error(`file is not part of the tab's memory: ${path}`);
     if (!(await exists(target))) {
         await mkdir(dirname(target), { recursive: true });
         await writeFile(target, '', { flag: 'wx' }).catch(() => undefined);
     }
     const result = await exec('code', [target]);
-    if (result.code !== 0) throw new Error(result.stderr.trim() || 'code a échoué');
+    if (result.code !== 0) throw new Error(result.stderr.trim() || 'code failed');
 }

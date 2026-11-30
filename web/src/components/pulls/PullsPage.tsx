@@ -7,7 +7,7 @@ import { BrunoButton } from '../BrunoButton';
 import { GitMenu } from '../MergeIntegration';
 import { Menu, MenuLabel } from '../Menu';
 import { OpenMenu } from '../OpenMenu';
-import { withProgress } from '../Progress';
+import { revealRun, useBusy, viewAtStart, withProgress } from '../Progress';
 import { ReviewSkillSelect } from './ReviewSkillSelect';
 import { stateDot } from '../Tabs';
 import { ViewSwitch, type ViewOption } from '../ViewSwitch';
@@ -16,11 +16,13 @@ import { DetailBar, NoWorktreeMenu, RefreshButton, SearchField, matchesQuery, us
 import { ChecksDot, PullInfo, decisionLabel } from './PullInfo';
 import { openNewIntent } from '../NewIntentDialog';
 import type { PullDetailResponse, PullFilter, PullSummary, Run } from '../../../../shared/protocol';
+import { isImplementation } from '../../../../shared/protocol';
+import { ErrorBox, useRetry } from '../ErrorBox';
 
 const FILTERS: Array<ViewOption<PullFilter>> = [
-    { value: 'review', label: 'À relire', title: 'Reviews demandées' },
-    { value: 'mine', label: 'Les miennes' },
-    { value: 'all', label: 'Toutes', title: 'Toutes les PR ouvertes' },
+    { value: 'review', label: 'To review', title: 'Review requested' },
+    { value: 'mine', label: 'Mine' },
+    { value: 'all', label: 'All', title: 'All open PRs' },
 ];
 
 const rowId = (repoId: number, number: number): string => `pull-row-${repoId}-${number}`;
@@ -42,7 +44,7 @@ function PullRow({ pull, repoId, run, selected, onClick }: { pull: PullSummary; 
                 <span className="muted pull-row-meta">
                     {decision ?? ''} <span className="add-count">+{pull.additions}</span> <span className="del-count">−{pull.deletions}</span>
                 </span>
-                <span className="issue-row-local">{run && <span title={`onglet ${run.state}`}>{stateDot(run.state)}</span>}</span>
+                <span className="issue-row-local">{run && <span title={`tab ${run.state}`}>{stateDot(run.state)}</span>}</span>
                 <span className="muted issue-row-time">{timeAgo(pull.updatedAt)}</span>
             </div>
         </div>
@@ -51,27 +53,26 @@ function PullRow({ pull, repoId, run, selected, onClick }: { pull: PullSummary; 
 
 /** Ouvre l'onglet de la PR (worktree, session), avec ou sans review par le skill du profil. */
 function useOpenPull(): { busy: boolean; open: (repoId: number, number: number, review: boolean) => Promise<void> } {
-    const upsertRun = useStore((s) => s.upsertRun);
-    const setActive = useStore((s) => s.setActive);
-    const [busy, setBusy] = useState(false);
+    // En arrière-plan (dock en bas à gauche) : seul le bouton de cette PR est grisé (voir `pullKey`).
     const open = async (repoId: number, number: number, review: boolean): Promise<void> => {
-        setBusy(true);
+        const stayed = viewAtStart();
         try {
-            const run = await withProgress(review ? `Review de la PR #${number}` : `Ouverture de la PR #${number}`, (opId) => api.openPull(repoId, number, review, opId));
-            upsertRun(run);
-            setActive(run.id);
+            const run = await withProgress(review ? `Reviewing PR #${number}` : `Opening PR #${number}`, (opId) => api.openPull(repoId, number, review, opId), { keys: [pullKey(repoId, number)] });
+            revealRun(run, stayed, `PR #${number}`);
         } catch {
-            // L'erreur reste affichée dans le loader.
-        } finally {
-            setBusy(false);
+            // L'erreur reste affichée dans le dock.
         }
     };
-    return { busy, open };
+    return { busy: false, open };
 }
 
-function PullDetailPane({ repoId, number, live, busy, onOpen }: { repoId: number; number: number; live: Run | undefined; busy: boolean; onOpen: (review: boolean) => void }): ReactElement {
+const pullKey = (repoId: number, number: number): string => `pull:${repoId}:${number}`;
+
+function PullDetailPane({ repoId, number, live, busy: pageBusy, onOpen }: { repoId: number; number: number; live: Run | undefined; busy: boolean; onOpen: (review: boolean) => void }): ReactElement {
+    const busy = useBusy(pullKey(repoId, number)) || pageBusy;
     const [detail, setDetail] = useState<PullDetailResponse | undefined>();
     const [error, setError] = useState<string | undefined>();
+    const [attempt, retry] = useRetry();
 
     useEffect(() => {
         // Navigation rapide au clavier : seule la dernière PR demandée s'affiche.
@@ -84,21 +85,21 @@ function PullDetailPane({ repoId, number, live, busy, onOpen }: { repoId: number
         return () => {
             current = false;
         };
-    }, [repoId, number]);
+    }, [repoId, number, attempt]);
 
-    if (error) return <div className="error pad">{error}</div>;
-    if (!detail) return <div className="muted pad">chargement de la PR #{number}…</div>;
+    if (error) return <ErrorBox error={error} onRetry={retry} />;
+    if (!detail) return <div className="muted pad">loading PR #{number}…</div>;
     const archived = detail.runs.filter((r) => r.archived && r.type === 'pr');
     const { pull, worktree } = detail;
 
     const reviewButton = (primary: boolean): ReactElement => (
-        <button className={primary ? 'primary' : ''} disabled={busy} onClick={() => onOpen(true)} title={`Worktree sur la branche de la PR, session Claude, et review par le skill du profil (rien n'est publié)${primary ? ' (Entrée depuis la liste)' : ''}`}>
+        <button className={primary ? 'primary' : ''} disabled={busy} onClick={() => onOpen(true)} title={`Worktree on the PR branch, a Claude session, and a review by the profile's skill (nothing is published)${primary ? ' (Enter from the list)' : ''}`}>
             Review
         </button>
     );
     const skillMenu = (
-        <Menu icon="settings" title="Skill de review du dépôt" closeOnClick={false} keepMounted>
-            <MenuLabel>Skill de review du dépôt</MenuLabel>
+        <Menu icon="settings" title="Repository review skill" closeOnClick={false} keepMounted>
+            <MenuLabel>Repository review skill</MenuLabel>
             <div className="menu-row">
                 <ReviewSkillSelect repoId={repoId} />
             </div>
@@ -113,8 +114,8 @@ function PullDetailPane({ repoId, number, live, busy, onOpen }: { repoId: number
                 <>
                     {live ? (
                         <>
-                            <button className="primary" disabled={busy} onClick={() => onOpen(false)} title="Revenir à l'onglet de la PR (Entrée depuis la liste)">
-                                Rouvrir l'onglet
+                            <button className="primary" disabled={busy} onClick={() => onOpen(false)} title="Back to the PR tab (Enter from the list)">
+                                Reopen tab
                             </button>
                             {reviewButton(false)}
                             {skillMenu}
@@ -123,13 +124,13 @@ function PullDetailPane({ repoId, number, live, busy, onOpen }: { repoId: number
                         <>
                             {reviewButton(true)}
                             {skillMenu}
-                            <button disabled={busy} onClick={() => onOpen(false)} title="Worktree sur la branche de la PR et un chat dedans, pour poser des questions sur le code">
-                                {archived.length ? 'Reprendre le chat' : 'Chat sur la PR'}
+                            <button disabled={busy} onClick={() => onOpen(false)} title="Worktree on the PR branch with a chat in it, to ask questions about the code">
+                                {archived.length ? 'Resume chat' : 'Chat about the PR'}
                             </button>
                         </>
                     )}
-                    <button disabled={busy} onClick={() => openNewIntent({ intent: 'investigation', repoId, prNumber: number })} title="Investiguer un problème lié à la PR (prod ou prelive), en lecture seule, dans son worktree s'il existe ; le rapport est publié sur son issue (sinon sur la PR)">
-                        Investiguer
+                    <button disabled={busy} onClick={() => openNewIntent({ intent: 'investigation', repoId, prNumber: number })} title="Investigate a problem related to the PR (prod or prelive), read-only, in its worktree if there is one; the report is posted on its issue (otherwise on the PR)">
+                        Investigate
                     </button>
                     <span className="spacer" />
                     {!pull.isCrossRepository && pull.state === 'OPEN' && (
@@ -147,7 +148,7 @@ function PullDetailPane({ repoId, number, live, busy, onOpen }: { repoId: number
                             <BrunoButton repoId={repoId} path={worktree.path} />
                         </OpenMenu>
                     ) : (
-                        <NoWorktreeMenu hint="créé par « Review » ou « Chat sur la PR »" />
+                        <NoWorktreeMenu hint="created by “Review” or “Chat about the PR”" />
                     )}
                 </>
             }
@@ -192,7 +193,7 @@ export function PullsPage(): ReactElement {
     // Ma PR ouverte depuis une issue : son onglet d'implémentation (même branche) fait office d'onglet de la PR.
     const prRun = (repoId: number, number: number): Run | undefined => {
         const head = pulls.byRepo.find((e) => e.repoId === repoId)?.pulls.find((p) => p.number === number)?.headRefName;
-        const own = head ? runs.find((r) => r.repoId === repoId && r.type === 'implement' && r.branch === head) : undefined;
+        const own = head ? runs.find((r) => r.repoId === repoId && isImplementation(r) && r.branch === head) : undefined;
         return own ?? runs.find((r) => r.repoId === repoId && r.prNumber === number && r.type === 'pr');
     };
     const total = pulls.byRepo.reduce((n, e) => n + e.pulls.length, 0);
@@ -231,8 +232,8 @@ export function PullsPage(): ReactElement {
     return (
         <div className="issues-page" ref={pageRef}>
             <div className="issues-toolbar list-toolbar">
-                <select value={pulls.repoId ?? ''} onChange={(e) => setPulls({ repoId: e.target.value ? Number(e.target.value) : null, selected: null })} aria-label="Dépôt" title="Dépôt">
-                    <option value="">Tous les dépôts</option>
+                <select value={pulls.repoId ?? ''} onChange={(e) => setPulls({ repoId: e.target.value ? Number(e.target.value) : null, selected: null })} aria-label="Repository" title="Repository">
+                    <option value="">All repositories</option>
                     {repos.map((repo) => (
                         <option key={repo.id} value={repo.id}>
                             {repo.owner}/{repo.name}
@@ -240,12 +241,12 @@ export function PullsPage(): ReactElement {
                     ))}
                 </select>
                 <ViewSwitch<PullFilter> label="Pull requests" value={pulls.filter} onChange={(filter) => setPulls({ filter })} options={FILTERS} />
-                <SearchField value={query} onChange={setQuery} inputRef={searchRef} onLeave={() => listRef.current?.focus()} label="Filtrer les PR" />
+                <SearchField value={query} onChange={setQuery} inputRef={searchRef} onLeave={() => listRef.current?.focus()} label="Filter PRs" />
                 <RefreshButton loading={pulls.loading} onClick={() => void load(true)} />
                 <span className="spacer" />
                 {repos.length === 0 && (
                     <button className="link" onClick={() => setPage('repos')}>
-                        Aucun dépôt GitHub actif : en ajouter
+                        No active GitHub repository: add one
                     </button>
                 )}
             </div>
@@ -255,7 +256,7 @@ export function PullsPage(): ReactElement {
                     ref={listRef}
                     role="listbox"
                     tabIndex={0}
-                    aria-label="Pull requests : j / k pour naviguer, Entrée pour la review ou l'onglet ouvert"
+                    aria-label="Pull requests: j / k to navigate, Enter for the review or the open tab"
                     aria-activedescendant={selected && selectedIndex !== -1 ? rowId(selected.repoId, selected.number) : undefined}
                     aria-busy={pulls.loading}
                 >
@@ -268,7 +269,10 @@ export function PullsPage(): ReactElement {
                                 <span className="muted">{shown.length === entry.pulls.length ? entry.pulls.length : `${shown.length} / ${entry.pulls.length}`}</span>
                                 {entry.error && (
                                     <span className="error" title={entry.error}>
-                                        erreur GitHub
+                                        GitHub error
+                                        <button className="small error-inline-retry" onClick={() => void load(true)}>
+                                            Retry
+                                        </button>
                                     </span>
                                 )}
                             </div>
@@ -282,11 +286,11 @@ export function PullsPage(): ReactElement {
                                     onClick={() => setPulls({ selected: { repoId: repo.id, number: pull.number } })}
                                 />
                             ))}
-                            {entry.pulls.length === 0 && !entry.error && <div className="muted pad">aucune PR</div>}
+                            {entry.pulls.length === 0 && !entry.error && <div className="muted pad">no PRs</div>}
                         </div>
                     ))}
                     {sections.length === 0 && !pulls.loading && (
-                        <div className="muted list-empty">{query.trim() && total > 0 ? `Aucune PR chargée ne correspond à « ${query.trim()} ».` : pulls.filter === 'review' ? 'Aucune review demandée.' : 'Rien à afficher.'}</div>
+                        <div className="muted list-empty">{query.trim() && total > 0 ? `No loaded PR matches “${query.trim()}”.` : pulls.filter === 'review' ? 'No reviews requested.' : 'Nothing to show.'}</div>
                     )}
                 </div>
                 {selected && (

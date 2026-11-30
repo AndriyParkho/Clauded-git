@@ -28,8 +28,8 @@ export function openNewIntent(request: NewIntentRequest): void {
 }
 
 const ENVS: Array<{ value: InvestigationEnv; label: string; hint: string }> = [
-    { value: 'prod', label: 'Prod', hint: 'serveurs MCP sans suffixe -prelive' },
-    { value: 'prelive', label: 'Prelive', hint: 'serveurs MCP -prelive' },
+    { value: 'prod', label: 'Prod', hint: 'MCP servers without the -prelive suffix' },
+    { value: 'prelive', label: 'Prelive', hint: '-prelive MCP servers' },
 ];
 
 type LinkKind = 'none' | 'issue' | 'pr';
@@ -79,17 +79,17 @@ function Form({ request, onClose }: { request: NewIntentRequest; onClose: () => 
                 void submit();
             }}
         >
-            <div className="choices" role="radiogroup" aria-label="Type de chat">
-                <button type="button" className={intent === 'investigation' ? 'on' : ''} aria-pressed={intent === 'investigation'} onClick={() => setIntent('investigation')} title="Logs, métriques, comportement en prod ou prelive ; lecture seule, se termine par un rapport">
+            <div className="choices" role="radiogroup" aria-label="Chat type">
+                <button type="button" className={intent === 'investigation' ? 'on' : ''} aria-pressed={intent === 'investigation'} onClick={() => setIntent('investigation')} title="Logs, metrics, behaviour in prod or prelive; read-only, ends with a report">
                     Investigation
                 </button>
-                <button type="button" className={intent === 'question' ? 'on' : ''} aria-pressed={intent === 'question'} onClick={() => setIntent('question')} title="Comprendre le code ; lecture seule, effort bas">
-                    Question sur le code
+                <button type="button" className={intent === 'question' ? 'on' : ''} aria-pressed={intent === 'question'} onClick={() => setIntent('question')} title="Understand the code; read-only, low effort">
+                    Question about the code
                 </button>
             </div>
 
             <label className="field">
-                <span className="muted">Dépôt</span>
+                <span className="muted">Repository</span>
                 <select value={repoId ?? ''} onChange={(e) => setRepoId(Number(e.target.value))}>
                     {enabled.map((repo) => (
                         <option key={repo.id} value={repo.id}>
@@ -101,8 +101,8 @@ function Form({ request, onClose }: { request: NewIntentRequest; onClose: () => 
 
             {intent === 'investigation' && (
                 <div className="field">
-                    <span className="muted">Environnement</span>
-                    <div className="choices" role="radiogroup" aria-label="Environnement">
+                    <span className="muted">Environment</span>
+                    <div className="choices" role="radiogroup" aria-label="Environment">
                         {ENVS.map((e) => (
                             <button key={e.value} type="button" className={env === e.value ? 'on' : ''} aria-pressed={env === e.value} onClick={() => setEnv(e.value)} title={e.hint}>
                                 {e.label}
@@ -113,14 +113,14 @@ function Form({ request, onClose }: { request: NewIntentRequest; onClose: () => 
             )}
 
             <div className="field">
-                <span className="muted">Lié à (facultatif : le chat tourne dans son worktree s'il existe{intent === 'investigation' ? ', et le rapport y sera publié' : ''})</span>
+                <span className="muted">Linked to (optional: the chat runs in its worktree if there is one{intent === 'investigation' ? ', and the report is posted there' : ''})</span>
                 <div className="link-row">
-                    <select value={kind} onChange={(e) => setKind(e.target.value as LinkKind)} aria-label="Lien">
-                        <option value="none">Rien (problème général)</option>
+                    <select value={kind} onChange={(e) => setKind(e.target.value as LinkKind)} aria-label="Link">
+                        <option value="none">Nothing (general problem)</option>
                         <option value="issue">Issue</option>
                         <option value="pr">PR</option>
                     </select>
-                    {kind !== 'none' && <input value={number} onChange={(e) => setNumber(e.target.value)} placeholder="numéro" inputMode="numeric" aria-label="Numéro" autoFocus />}
+                    {kind !== 'none' && <input value={number} onChange={(e) => setNumber(e.target.value)} placeholder="number" inputMode="numeric" aria-label="Number" autoFocus />}
                 </div>
             </div>
 
@@ -128,10 +128,10 @@ function Form({ request, onClose }: { request: NewIntentRequest; onClose: () => 
             <div className="batch-actions">
                 <span className="spacer" />
                 <button type="button" onClick={onClose}>
-                    Annuler
+                    Cancel
                 </button>
                 <button type="submit" className="primary" disabled={busy || repoId === null || !validNumber}>
-                    {busy ? 'Ouverture…' : intent === 'investigation' ? "Lancer l'investigation" : 'Ouvrir le chat'}
+                    {busy ? 'Opening…' : intent === 'investigation' ? 'Start the investigation' : 'Open the chat'}
                 </button>
             </div>
         </form>
@@ -146,9 +146,9 @@ export function NewIntentDialog(): ReactElement | null {
     return (
         <Modal className="batch-modal" onClose={close}>
             <div className="batch-head">
-                <strong>Nouveau chat</strong>
+                <strong>New chat</strong>
                 <span className="spacer" />
-                <button className="small" onClick={close} title="Fermer">
+                <button className="small" onClick={close} title="Close">
                     ×
                 </button>
             </div>

@@ -68,7 +68,7 @@ function Mermaid({ code }: { code: string }): ReactElement {
             <pre>
                 <code>{code}</code>
             </pre>
-            {result && 'error' in result && <div className="muted small-link">diagramme illisible : {result.error.split('\n')[0]}</div>}
+            {result && 'error' in result && <div className="muted small-link">unreadable diagram: {result.error.split('\n')[0]}</div>}
         </div>
     );
 }

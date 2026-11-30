@@ -1,8 +1,9 @@
 import type { ReactElement, ReactNode } from 'react';
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArtifactsBar } from './ArtifactsBar';
 import { AskCard } from './AskCard';
 import { Composer } from './Composer';
+import { coachMessage, EnglishCoachButton } from './EnglishCoach';
 import { GithubLinks } from './GithubLinks';
 import { McpDialog } from './McpCard';
 import { MemoryDialog } from './MemoryDialog';
@@ -22,8 +23,8 @@ const NO_QUOTES: Quote[] = [];
 
 /** Commandes gérées par l'app (le SDK ne les expose pas) : proposées dans l'autocomplétion. */
 const APP_COMMANDS: SlashCommandInfo[] = [
-    { name: 'mcp', description: 'Serveurs MCP : état, outils, reconnexion', argumentHint: '' },
-    { name: 'memory', description: 'Fichiers de mémoire (CLAUDE.md, mémoire automatique) : voir, ouvrir, créer', argumentHint: '' },
+    { name: 'mcp', description: 'MCP servers: status, tools, reconnect', argumentHint: '' },
+    { name: 'memory', description: 'Memory files (CLAUDE.md, auto memory): view, open, create', argumentHint: '' },
 ];
 
 interface Props {
@@ -37,9 +38,12 @@ interface Props {
     subtitle?: ReactNode;
     /** Panneau élargi (diff de review). */
     wide?: boolean;
+    /** Panneau agrandi à la place du chat (en-tête de l'onglet et rail gardés) ; Échap appelle `onExitFullscreen`. */
+    fullscreen?: boolean;
+    onExitFullscreen?: () => void;
 }
 
-export function ChatView({ run, views, actions, panel, subtitle, wide }: Props): ReactElement {
+export function ChatView({ run, views, actions, panel, subtitle, wide, fullscreen = false, onExitFullscreen }: Props): ReactElement {
     const view = useStore((s) => s.views[run.id]);
     const repo = useStore((s) => s.repos.find((r) => r.id === run.repoId));
     const draft = useStore((s) => s.drafts[run.id]);
@@ -55,6 +59,19 @@ export function ChatView({ run, views, actions, panel, subtitle, wide }: Props):
     const sdkCommands = view?.commands;
     const commands = useMemo(() => [...APP_COMMANDS.filter((c) => !sdkCommands?.some((s) => s.name === c.name)), ...(sdkCommands ?? [])], [sdkCommands]);
     const aside = useRef<HTMLElement>(null);
+
+    // Échap quitte le plein écran, sauf dans un champ (où il annule déjà la saisie en cours).
+    useEffect(() => {
+        if (!fullscreen || !onExitFullscreen) return;
+        const onKey = (e: KeyboardEvent): void => {
+            if (e.key !== 'Escape' || e.defaultPrevented) return;
+            const target = e.target as HTMLElement | null;
+            if (target?.closest('input, textarea, select, [contenteditable="true"]')) return;
+            onExitFullscreen();
+        };
+        window.addEventListener('keydown', onKey);
+        return () => window.removeEventListener('keydown', onKey);
+    }, [fullscreen, onExitFullscreen]);
 
     return (
         <div className="chat">
@@ -79,16 +96,17 @@ export function ChatView({ run, views, actions, panel, subtitle, wide }: Props):
                 </div>
                 <ArtifactsBar run={run} />
             </header>
-            <div className="chat-body" ref={body}>
+            <div className={`chat-body ${fullscreen && panel ? 'panel-full' : ''}`} ref={body}>
                 <div className="chat-main">
                     <QuoteSelection runId={run.id} className="quote-zone">
-                        {view ? <MessageList view={view} /> : <div className="messages-wrap muted pad">chargement…</div>}
+                        {view ? <MessageList view={view} /> : <div className="messages-wrap muted pad">loading…</div>}
                     </QuoteSelection>
                     {view?.asks.map((ask) => (
                         <AskCard key={ask.id} ask={ask} />
                     ))}
                     <TasksStrip run={run} />
                     <QuoteStack runId={run.id} />
+                    <EnglishCoachButton runId={run.id} />
                     <Composer
                         runId={run.id}
                         commands={commands}
@@ -101,22 +119,25 @@ export function ChatView({ run, views, actions, panel, subtitle, wide }: Props):
                             if (text.trim() === '/mcp' && images.length === 0 && quotes.length === 0) return send({ type: 'mcp', runId: run.id, action: 'status' });
                             // `/memory` : menu du terminal, absent du SDK ; l'app ouvre sa propre fenêtre.
                             if (text.trim() === '/memory' && images.length === 0 && quotes.length === 0) return setMemoryOpen(true);
-                            send({ type: 'prompt', runId: run.id, text: withQuotes(quotes, text), ...(images.length ? { images } : {}) });
+                            // English coach: the whole message is checked (text and comments on quotes); the
+                            // quoted lines (`> …`) themselves are never changed.
+                            const message = withQuotes(quotes, text);
                             clearQuotes(run.id);
+                            void coachMessage(run.id, message).then((checked) => send({ type: 'prompt', runId: run.id, text: checked, ...(images.length ? { images } : {}) }));
                         }}
                         onStop={() => send({ type: 'interrupt', runId: run.id })}
                     />
                     <StatusBar run={run} models={view?.models ?? []} permissions={view?.permissions.length ?? 0} usage={view?.usage} />
                 </div>
                 {panel && (
-                    <aside ref={aside} className={`panel ${wide ? 'wide' : ''}`} style={panelWidth === undefined ? undefined : { width: panelWidth }}>
+                    <aside ref={aside} className={`panel ${wide ? 'wide' : ''} ${fullscreen ? 'fullscreen' : ''}`} style={panelWidth === undefined ? undefined : { width: panelWidth }}>
                         <ResizeHandle
                             sizeKey={panelKey}
                             current={() => aside.current?.offsetWidth ?? 480}
                             min={280}
                             max={() => (body.current?.offsetWidth ?? 1200) - 320}
                             direction={-1}
-                            label="Largeur du panneau"
+                            label="Panel width"
                             className="edge-left"
                         />
                         {panel}

@@ -3,8 +3,9 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../../api';
 import { useStore } from '../../store';
 import { BatchDialog } from '../issues/BatchDialog';
-import { withProgress } from '../Progress';
+import { useBusy, withProgress } from '../Progress';
 import type { Run, SpecIssue, SpecPlan } from '../../../../shared/protocol';
+import { retryAction, useRetry } from '../ErrorBox';
 
 const SAVE_DELAY_MS = 600;
 
@@ -39,8 +40,8 @@ function IssueCard({ issue, keys, onChange, parent }: { issue: SpecIssue; keys: 
     return (
         <li className={`plan-issue ${issue.include ? '' : 'excluded'} ${parent ? 'parent' : ''}`}>
             <div className="plan-issue-head">
-                <input type="checkbox" checked={issue.include} disabled={created} onChange={(e) => onChange({ ...issue, include: e.target.checked })} title={created ? 'Déjà créée' : 'Créer cette issue'} />
-                <span className="plan-key mono">{parent ? 'parente' : issue.key}</span>
+                <input type="checkbox" checked={issue.include} disabled={created} onChange={(e) => onChange({ ...issue, include: e.target.checked })} title={created ? 'Already created' : 'Create this issue'} />
+                <span className="plan-key mono">{parent ? 'parent' : issue.key}</span>
                 <input className="plan-title" value={issue.title} disabled={created} onChange={(e) => onChange({ ...issue, title: e.target.value })} />
                 {created && issue.url && (
                     <a className="mono" href={issue.url} target="_blank" rel="noreferrer">
@@ -48,17 +49,17 @@ function IssueCard({ issue, keys, onChange, parent }: { issue: SpecIssue; keys: 
                     </a>
                 )}
                 <button className="link small-link" onClick={() => setOpen(!open)}>
-                    {open ? 'replier' : 'corps'}
+                    {open ? 'collapse' : 'body'}
                 </button>
             </div>
             {!parent && (
                 <div className="batch-deps">
-                    {issue.dependsOn.length === 0 && <span className="muted">aucune dépendance</span>}
+                    {issue.dependsOn.length === 0 && <span className="muted">no dependencies</span>}
                     {issue.dependsOn.map((dep) => (
                         <span key={dep} className="dep-chip">
-                            après {dep}
+                            after {dep}
                             {!created && (
-                                <button className="link" onClick={() => onChange({ ...issue, dependsOn: issue.dependsOn.filter((d) => d !== dep) })} title="Retirer cette dépendance">
+                                <button className="link" onClick={() => onChange({ ...issue, dependsOn: issue.dependsOn.filter((d) => d !== dep) })} title="Remove this dependency">
                                     ×
                                 </button>
                             )}
@@ -76,7 +77,7 @@ function IssueCard({ issue, keys, onChange, parent }: { issue: SpecIssue; keys: 
                                     setAdding(false);
                                 }}
                             >
-                                <option value="">dépend de…</option>
+                                <option value="">depends on…</option>
                                 {candidates.map((k) => (
                                     <option key={k.key} value={k.key}>
                                         {k.key} · {k.title}
@@ -85,7 +86,7 @@ function IssueCard({ issue, keys, onChange, parent }: { issue: SpecIssue; keys: 
                             </select>
                         ) : (
                             <button className="link small-link" onClick={() => setAdding(true)}>
-                                + dépendance
+                                + dependency
                             </button>
                         ))}
                 </div>
@@ -109,13 +110,15 @@ export function SpecPlanPanel({ run }: { run: Run }): ReactElement {
     const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
     const [asking, setAsking] = useState(false);
     const [batch, setBatch] = useState<number[] | null>(null);
+    const creating = useBusy(`spec-issues:${run.id}`);
     const repos = allRepos.filter((r) => r.owner);
 
+    const [attempt, retry] = useRetry();
     useEffect(() => {
         api.specPlan(run.id)
             .then((loaded) => useStore.setState((s) => ({ specPlans: { ...s.specPlans, [run.id]: loaded } })))
-            .catch((e: unknown) => notify(String(e), run.id));
-    }, [run.id, notify]);
+            .catch((e: unknown) => notify(String(e), { runId: run.id, action: retryAction(retry) }));
+    }, [run.id, notify, attempt, retry]);
 
     // Un nouveau découpage (ou la création des issues) remplace la copie locale, sauf modification en cours.
     useEffect(() => {
@@ -160,7 +163,7 @@ export function SpecPlanPanel({ run }: { run: Run }): ReactElement {
         if (!plan) return;
         if (dirty.current) await save(plan);
         try {
-            const result = await withProgress('Création des issues sur GitHub', (opId) => api.createSpecIssues(run.id, opId));
+            const result = await withProgress('Creating the issues on GitHub', (opId) => api.createSpecIssues(run.id, opId), { keys: [`spec-issues:${run.id}`] });
             setPlan(result.plan);
             for (const warning of result.warnings) notify(warning, run.id);
         } catch {
@@ -168,7 +171,7 @@ export function SpecPlanPanel({ run }: { run: Run }): ReactElement {
         }
     };
 
-    if (!plan) return <div className="muted pad">chargement…</div>;
+    if (!plan) return <div className="muted pad">loading…</div>;
 
     const included = plan.issues.filter((i) => i.include);
     const toCreate = included.filter((i) => i.number === null).length + (plan.parent?.include && plan.parent.number === null ? 1 : 0);
@@ -181,9 +184,9 @@ export function SpecPlanPanel({ run }: { run: Run }): ReactElement {
         <div className="spec-plan">
             <div className="spec-plan-head">
                 <label className="muted">
-                    Dépôt :{' '}
+                    Repository:{' '}
                     <select value={plan.repoId ?? ''} onChange={(e) => edit({ ...plan, repoId: e.target.value ? Number(e.target.value) : null })}>
-                        <option value="">choisir…</option>
+                        <option value="">choose…</option>
                         {repos.map((r) => (
                             <option key={r.id} value={r.id}>
                                 {r.owner}/{r.name}
@@ -192,18 +195,18 @@ export function SpecPlanPanel({ run }: { run: Run }): ReactElement {
                     </select>
                 </label>
                 <span className="spacer" />
-                <button disabled={asking || run.state === 'running'} onClick={() => void ask()} title="Claude découpe la spec et écrit le résultat dans un fichier que l'app importe ici">
-                    {empty ? 'Demander le découpage à Claude' : 'Redemander le découpage'}
+                <button disabled={asking || run.state === 'running'} onClick={() => void ask()} title="Claude splits the spec and writes the result to a file that the app imports here">
+                    {empty ? 'Ask Claude to split it into issues' : 'Ask for a new split'}
                 </button>
             </div>
 
             {empty && (
                 <p className="muted pad">
-                    Quand la spec est prête, demande le découpage : Claude propose une issue parente et ses sous-issues avec leurs dépendances et critères d'acceptation, dans <span className="mono">{plan.file}</span>. Il apparaît ici dès
-                    qu'il est écrit ; tu le corriges avant de créer quoi que ce soit.
+                    When the spec is ready, ask for the split: Claude proposes a parent issue and its sub-issues with their dependencies and acceptance criteria, in <span className="mono">{plan.file}</span>. It shows up here as soon as
+                    it is written; you correct it before anything is created.
                 </p>
             )}
-            {!empty && plan.importedAt && <div className="muted small-link spec-plan-meta">Découpage importé le {new Date(plan.importedAt).toLocaleString('fr-FR')}. Tes corrections sont enregistrées au fil de l'eau.</div>}
+            {!empty && plan.importedAt && <div className="muted small-link spec-plan-meta">Split imported on {new Date(plan.importedAt).toLocaleString('en-GB')}. Your corrections are saved as you go.</div>}
 
             {!empty && (
                 <ol className="plan-list">
@@ -214,22 +217,22 @@ export function SpecPlanPanel({ run }: { run: Run }): ReactElement {
                 </ol>
             )}
 
-            {cycle && <div className="error pad">Dépendances circulaires : {cycle}. Retire une des dépendances.</div>}
+            {cycle && <div className="error pad">Circular dependencies: {cycle}. Remove one of the dependencies.</div>}
 
             {!empty && (
                 <div className="batch-actions spec-plan-actions">
                     <span className="muted">
-                        {included.length} sous-issue{included.length > 1 ? 's' : ''} cochée{included.length > 1 ? 's' : ''}
-                        {created.length > 0 && `, ${created.length} déjà créée${created.length > 1 ? 's' : ''}`}
+                        {included.length} sub-issue{included.length !== 1 ? 's' : ''} selected
+                        {created.length > 0 && `, ${created.length} already created`}
                     </span>
                     <span className="spacer" />
                     {created.length > 0 && plan.repoId !== null && (
-                        <button onClick={() => setBatch(created)} title="Ouvre le lancement en lot : dépendances, ordre, PR empilées">
-                            Implémenter tout ({created.length})
+                        <button onClick={() => setBatch(created)} title="Opens the batch launch: dependencies, order, stacked PRs">
+                            Implement all ({created.length})
                         </button>
                     )}
-                    <button className="primary" disabled={toCreate === 0 || plan.repoId === null || cycle !== null} onClick={() => void create()} title="Issues assignées à toi ; la parente reçoit les autres comme sous-issues, les dépendances deviennent des liens « bloquée par »">
-                        Créer {toCreate} issue{toCreate > 1 ? 's' : ''} sur GitHub
+                    <button className="primary" disabled={toCreate === 0 || plan.repoId === null || cycle !== null || creating} onClick={() => void create()} title="Issues assigned to you; the parent gets the others as sub-issues, dependencies become “blocked by” links">
+                        Create {toCreate} issue{toCreate !== 1 ? 's' : ''} on GitHub
                     </button>
                 </div>
             )}

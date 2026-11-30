@@ -3,10 +3,11 @@ import { useStore } from '../../store';
 import { Markdown } from '../Markdown';
 import { labelStyle, timeAgo } from '../issues/IssueBody';
 import type { CheckInfo, ChecksState, IssueRef, PullDetail, PullSummary, ReviewDecision } from '../../../../shared/protocol';
+import { isImplementation } from '../../../../shared/protocol';
 
-const CHECKS_LABEL: Record<NonNullable<ChecksState>, string> = { SUCCESS: 'checks ok', FAILURE: 'checks en échec', ERROR: 'checks en erreur', PENDING: 'checks en cours', EXPECTED: 'checks attendus' };
-const DECISION_LABEL: Record<NonNullable<ReviewDecision>, string> = { APPROVED: 'approuvée', CHANGES_REQUESTED: 'changements demandés', REVIEW_REQUIRED: 'review requise' };
-const REVIEW_LABEL: Record<string, string> = { APPROVED: 'a approuvé', CHANGES_REQUESTED: 'a demandé des changements', COMMENTED: 'a commenté', DISMISSED: 'review écartée', PENDING: 'review en attente' };
+const CHECKS_LABEL: Record<NonNullable<ChecksState>, string> = { SUCCESS: 'checks passed', FAILURE: 'checks failing', ERROR: 'checks errored', PENDING: 'checks running', EXPECTED: 'checks expected' };
+const DECISION_LABEL: Record<NonNullable<ReviewDecision>, string> = { APPROVED: 'approved', CHANGES_REQUESTED: 'changes requested', REVIEW_REQUIRED: 'review required' };
+const REVIEW_LABEL: Record<string, string> = { APPROVED: 'approved', CHANGES_REQUESTED: 'requested changes', COMMENTED: 'commented', DISMISSED: 'review dismissed', PENDING: 'review pending' };
 
 function checkClass(state: string | null): string {
     if (state === 'SUCCESS' || state === 'NEUTRAL' || state === 'SKIPPED') return 'ok';
@@ -22,7 +23,7 @@ export function ChecksDot({ state }: { state: ChecksState }): ReactElement | nul
 
 export function PullStateBadge({ pull }: { pull: PullSummary }): ReactElement {
     const kind = pull.state === 'MERGED' ? 'merged' : pull.state === 'CLOSED' ? 'closed' : pull.isDraft ? 'draft' : 'open';
-    const label = pull.state === 'OPEN' ? (pull.isDraft ? 'draft' : 'ouverte') : pull.state === 'MERGED' ? 'mergée' : 'fermée';
+    const label = pull.state === 'OPEN' ? (pull.isDraft ? 'draft' : 'open') : pull.state === 'MERGED' ? 'merged' : 'closed';
     return <span className={`badge ${kind}`}>{label}</span>;
 }
 
@@ -39,8 +40,8 @@ function Checks({ checks }: { checks: CheckInfo[] }): ReactElement | null {
     return (
         <details className="pull-section" open={failed.length > 0}>
             <summary>
-                Checks ({checks.length}){failed.length > 0 && <span className="error"> · {failed.length} en échec</span>}
-                {pending.length > 0 && <span className="warn"> · {pending.length} en cours</span>}
+                Checks ({checks.length}){failed.length > 0 && <span className="error"> · {failed.length} failing</span>}
+                {pending.length > 0 && <span className="warn"> · {pending.length} running</span>}
             </summary>
             <div className="checks">
                 {ordered.map((check, i) => (
@@ -68,16 +69,16 @@ function Threads({ pull }: { pull: PullDetail }): ReactElement | null {
     return (
         <details className="pull-section" open={open.length > 0}>
             <summary>
-                Commentaires de review : {open.length} non résolu{open.length > 1 ? 's' : ''}
-                {resolved > 0 && <span className="muted"> · {resolved} résolu{resolved > 1 ? 's' : ''}</span>}
+                Review comments: {open.length} unresolved
+                {resolved > 0 && <span className="muted"> · {resolved} resolved</span>}
             </summary>
             {[...open, ...pull.threads.filter((t) => t.isResolved)].map((thread, i) => (
                 <div key={i} className={`thread ${thread.isResolved ? 'resolved' : ''}`}>
                     <div className="mono thread-path">
                         {thread.path}
                         {thread.line ? `:${thread.line}` : ''}
-                        {thread.isOutdated && <span className="muted"> · ligne modifiée depuis</span>}
-                        {thread.isResolved && <span className="muted"> · résolu</span>}
+                        {thread.isOutdated && <span className="muted"> · line changed since</span>}
+                        {thread.isResolved && <span className="muted"> · resolved</span>}
                     </div>
                     {thread.comments.map((comment, j) => (
                         <div key={j} className="thread-comment">
@@ -114,16 +115,16 @@ function LinkedIssues({ repoId, issues, onOpenIssue }: { repoId: number; issues:
     return (
         <div className="linked-issues">
             {issues.map((issue) => {
-                const implement = runs.find((r) => r.repoId === repoId && r.issueNumber === issue.number && r.type === 'implement');
+                const implement = runs.find((r) => r.repoId === repoId && r.issueNumber === issue.number && isImplementation(r));
                 return (
                     <div key={issue.number} className="linked-issue">
                         <span className={`badge ${issue.state === 'OPEN' ? 'open' : 'closed'}`} />
-                        <button className="link" onClick={() => open(issue.number)} title="Ouvrir l'issue">
+                        <button className="link" onClick={() => open(issue.number)} title="Open the issue">
                             #{issue.number} {issue.title}
                         </button>
                         {implement && (
-                            <button className="small" onClick={() => setActive(implement.id)} title="Aller à l'onglet d'implémentation de l'issue">
-                                implémentation →
+                            <button className="small" onClick={() => setActive(implement.id)} title="Go to the issue's implementation tab">
+                                implementation →
                             </button>
                         )}
                     </div>
@@ -155,7 +156,7 @@ export function PullInfo({ pull, repoId, actions, onOpenIssue }: PullInfoProps):
             <div className="issue-meta">
                 <PullStateBadge pull={pull} />
                 <span className="muted">
-                    @{pull.author} · <span className="mono">{pull.headRefName}</span> → <span className="mono">{pull.baseRefName}</span> · {pull.changedFiles} fichiers <span className="add-count">+{pull.additions}</span> <span className="del-count">−{pull.deletions}</span>
+                    @{pull.author} · <span className="mono">{pull.headRefName}</span> → <span className="mono">{pull.baseRefName}</span> · {pull.changedFiles} file{pull.changedFiles !== 1 ? 's' : ''} <span className="add-count">+{pull.additions}</span> <span className="del-count">−{pull.deletions}</span>
                 </span>
                 {pull.reviewDecision && <span className="status-chip">{DECISION_LABEL[pull.reviewDecision]}</span>}
                 {pull.labels.map((label) => (
@@ -167,7 +168,7 @@ export function PullInfo({ pull, repoId, actions, onOpenIssue }: PullInfoProps):
             <LinkedIssues repoId={repoId} issues={pull.issues} onOpenIssue={onOpenIssue} />
             {actions && <div className="issue-actions">{actions}</div>}
             <Checks checks={pull.checkList} />
-            <div className="issue-body">{pull.body.trim() ? <Markdown text={pull.body} /> : <span className="muted">Pas de description.</span>}</div>
+            <div className="issue-body">{pull.body.trim() ? <Markdown text={pull.body} /> : <span className="muted">No description.</span>}</div>
             {reviews.length > 0 && (
                 <div className="pull-section">
                     {reviews.map((review, i) => (
@@ -182,7 +183,7 @@ export function PullInfo({ pull, repoId, actions, onOpenIssue }: PullInfoProps):
             <Threads pull={pull} />
             {pull.comments.length > 0 && (
                 <details className="issue-comments">
-                    <summary>{pull.comments.length} commentaires de discussion</summary>
+                    <summary>{pull.comments.length} discussion comment{pull.comments.length !== 1 ? 's' : ''}</summary>
                     {pull.comments.map((comment, i) => (
                         <div key={i} className="comment">
                             <div className="muted">

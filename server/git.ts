@@ -66,11 +66,11 @@ export async function ensureWorktreesExcluded(repoPath: string): Promise<void> {
 export async function addWorktree(repoPath: string, branch: string, path: string, onStep?: (step: 'fetch' | 'add') => void): Promise<{ created: boolean }> {
     const existing = (await listWorktrees(repoPath)).find((w) => resolve(w.path) === resolve(path));
     if (existing) {
-        if (existing.branch !== branch) throw new Error(`${path} existe déjà sur la branche ${existing.branch ?? '(détachée)'}, pas ${branch}`);
+        if (existing.branch !== branch) throw new Error(`${path} already exists on branch ${existing.branch ?? '(detached)'}, not ${branch}`);
         return { created: false };
     }
     const elsewhere = (await listWorktrees(repoPath)).find((w) => w.branch === branch);
-    if (elsewhere) throw new Error(`la branche ${branch} est déjà sortie dans ${elsewhere.path}`);
+    if (elsewhere) throw new Error(`branch ${branch} is already checked out in ${elsewhere.path}`);
     onStep?.('fetch');
     await gitOk(repoPath, ['fetch', 'origin', branch]);
     onStep?.('add');

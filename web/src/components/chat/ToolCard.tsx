@@ -16,29 +16,29 @@ function summary(tool: ToolItem): { label: string; detail: string } {
         case 'Bash':
             return { label: 'Bash', detail: str(input.description) || str(input.command) };
         case 'Read':
-            return { label: 'Lecture', detail: str(input.file_path) };
+            return { label: 'Read', detail: str(input.file_path) };
         case 'Edit':
-            return { label: 'Édition', detail: str(input.file_path) };
+            return { label: 'Edit', detail: str(input.file_path) };
         case 'Write':
-            return { label: 'Écriture', detail: str(input.file_path) };
+            return { label: 'Write', detail: str(input.file_path) };
         case 'Glob':
-            return { label: 'Glob', detail: `${str(input.pattern)}${input.path ? ` dans ${str(input.path)}` : ''}` };
+            return { label: 'Glob', detail: `${str(input.pattern)}${input.path ? ` in ${str(input.path)}` : ''}` };
         case 'Grep':
-            return { label: 'Grep', detail: `${str(input.pattern)}${input.path ? ` dans ${str(input.path)}` : ''}` };
+            return { label: 'Grep', detail: `${str(input.pattern)}${input.path ? ` in ${str(input.path)}` : ''}` };
         case 'Agent':
         case 'Task':
-            return { label: `Sous-agent${input.subagent_type ? ` ${str(input.subagent_type)}` : ''}`, detail: str(input.description) };
+            return { label: `Subagent${input.subagent_type ? ` ${str(input.subagent_type)}` : ''}`, detail: str(input.description) };
         case 'Skill':
             return { label: 'Skill', detail: `${str(input.skill)} ${str(input.args)}`.trim() };
         case 'TodoWrite':
-            return { label: 'Tâches', detail: `${Array.isArray(input.todos) ? input.todos.length : 0} éléments` };
+            return { label: 'Tasks', detail: `${Array.isArray(input.todos) ? input.todos.length : 0} items` };
         case 'WebFetch':
         case 'WebSearch':
             return { label: tool.name, detail: str(input.url ?? input.query) };
         case 'AskUserQuestion':
             return { label: 'Question', detail: Array.isArray(input.questions) ? str((input.questions[0] as { question?: string })?.question) : '' };
         case 'ExitPlanMode':
-            return { label: 'Plan', detail: 'proposition de plan' };
+            return { label: 'Plan', detail: 'plan proposal' };
         default:
             return { label: tool.name, detail: str(input.description ?? input.file_path ?? input.command ?? '') };
     }
@@ -52,7 +52,7 @@ function Truncated({ text, className }: { text: string; className?: string }): R
             {full || !long ? text : `${text.slice(0, PREVIEW_LIMIT)}…`}
             {long && (
                 <button className="link" onClick={() => setFull(!full)}>
-                    {full ? ' réduire' : ` voir tout (${text.length.toLocaleString('fr-FR')} caractères)`}
+                    {full ? ' show less' : ` show all (${text.length.toLocaleString('en-GB')} characters)`}
                 </button>
             )}
         </pre>
@@ -92,7 +92,7 @@ export function ToolCard({ tool }: { tool: ToolItem }): ReactElement {
             <summary>
                 <span className="tool-label">{label}</span>
                 <span className="tool-detail">{detail}</span>
-                {pending && <span className="tool-spinner" title="en cours">…</span>}
+                {pending && <span className="tool-spinner" title="running">…</span>}
             </summary>
             <div className="tool-body">
                 {tool.name === 'Bash' && <pre className="cmd">$ {str(tool.input.command)}</pre>}
@@ -107,7 +107,7 @@ export function ToolCard({ tool }: { tool: ToolItem }): ReactElement {
                         ))}
                     </div>
                 )}
-                {tool.result && <Truncated text={tool.result.content || '(vide)'} className={`result ${isError ? 'error' : ''}`} />}
+                {tool.result && <Truncated text={tool.result.content || '(empty)'} className={`result ${isError ? 'error' : ''}`} />}
             </div>
         </details>
     );

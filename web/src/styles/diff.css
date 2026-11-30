@@ -80,3 +80,26 @@
 .diff-table .hljs-emphasis { font-style: italic; }
 .diff-table .hljs-strong { font-weight: 700; }
 .diff-table .hljs-link { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
+
+/* Commenter une ligne : « + » au survol (comme GitHub), plage en cours de commentaire surlignée */
+.diff-file td.diff-num.clickable { position: relative; }
+.diff-file .diff-table:not(.diff-split) tr.diff-line:hover td.diff-num.clickable::before,
+.diff-file .diff-split td.diff-num.clickable:hover::before {
+    content: '+'; position: absolute; left: 2px; top: 50%; transform: translateY(-50%);
+    width: 15px; height: 15px; border-radius: 4px; background: var(--accent); color: var(--bg);
+    font-weight: 700; font-size: 12px; line-height: 15px; text-align: center;
+}
+.diff-file tr.diff-line.selected td { box-shadow: inset 0 0 0 9999px color-mix(in srgb, var(--accent) 14%, transparent); }
+.diff-file tr.diff-line.selected td.diff-num { color: var(--accent); }
+
+/* Barre « Envoyer au chat » du panneau de diff */
+.review-send { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+
+/* Panneau de diff agrandi : il prend la place du chat (masqué, pas démonté), sous l'en-tête de l'onglet */
+.chat-body.panel-full > .chat-main { display: none; }
+.chat-body.panel-full > .panel.fullscreen {
+    position: static; flex: 1; width: auto !important; min-width: 0; max-width: none;
+    border-left: none; box-shadow: none;
+}
+.panel.fullscreen > .resize-handle { display: none; }
+.panel-head .icon-button.active { color: var(--accent); background: var(--accent-soft); }

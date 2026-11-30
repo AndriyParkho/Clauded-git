@@ -31,7 +31,7 @@ export function exec(file: string, args: string[], options: { cwd?: string; env?
 export async function execOrThrow(file: string, args: string[], options: Parameters<typeof exec>[2] = {}): Promise<string> {
     const result = await exec(file, args, options);
     if (result.code !== 0) {
-        throw new Error(`${file} ${args.join(' ')} a échoué (code ${result.code}) : ${result.stderr.trim() || result.stdout.trim()}`);
+        throw new Error(`${file} ${args.join(' ')} failed (code ${result.code}): ${result.stderr.trim() || result.stdout.trim()}`);
     }
     return result.stdout;
 }

@@ -15,7 +15,7 @@ const APPS: Array<{ value: OpenApp; label: string }> = [
  * « Ouvrir ▾ » : un dossier (dépôt ou worktree) dans VS Code, le Finder, Terminal ou iTerm.
  * `children` : actions en plus sous un séparateur (Bruno).
  */
-export function OpenMenu({ path, label = 'Ouvrir', runId, small, children }: { path: string; label?: string; runId?: number; small?: boolean; children?: ReactNode }): ReactElement {
+export function OpenMenu({ path, label = 'Open', runId, small, children }: { path: string; label?: string; runId?: number; small?: boolean; children?: ReactNode }): ReactElement {
     const notify = useStore((s) => s.notify);
     const openIn = async (app: OpenApp): Promise<void> => {
         try {

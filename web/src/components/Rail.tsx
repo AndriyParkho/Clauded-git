@@ -8,16 +8,19 @@ import { ALT, MOD, openToRight, showRun, useUi } from '../ui';
 import { Icon, type IconName } from './Icon';
 import { Menu, MenuLabel, MenuSeparator } from './Menu';
 import { openNewIntent } from './NewIntentDialog';
-import { intentClass, runIcon, STATE_LABEL, TabDot, groupRuns, moveRun, repoLabel, runMeta } from './Tabs';
+import { ProgressDock } from './Progress';
+import { familyKey, intentClass, runIcon, STATE_LABEL, TabDot, groupRuns, moveRun, repoLabel, runMeta } from './Tabs';
 import { UsageButton, UsageDetails } from './Usage';
+import { WorktreeUsage } from './WorktreeUsage';
 import { RUN_DRAG } from './Workspace';
 import { ResizeHandle, useSize } from './ResizeHandle';
-import type { Run } from '../../../shared/protocol';
+import type { BatchItem, Run } from '../../../shared/protocol';
 
 /** Type MIME ajouté aux onglets glissés : seul un dépôt dans le rail les réordonne. */
 const RAIL_DRAG = 'application/x-clauded-rail';
 
 const NAV: Array<{ page: Page; label: string; icon: IconName }> = [
+    { page: 'home', label: 'Home', icon: 'home' },
     { page: 'issues', label: 'Issues', icon: 'issue' },
     { page: 'pulls', label: 'Pull requests', icon: 'pr' },
     { page: 'specs', label: 'Specs', icon: 'spec' },
@@ -54,13 +57,24 @@ function usePaneOf(runId: number): number {
 
 /** Ferme un onglet : il disparaît du rail, la session reste reprenable. */
 async function closeRun(run: Run): Promise<void> {
-    const { removeRun, notify } = useStore.getState();
+    const { removeRun, notify, home } = useStore.getState();
     try {
         await api.deleteRun(run.id);
         removeRun(run.id);
     } catch (error) {
         notify(String(error));
+        return;
     }
+    // Commencé et pas marqué fait : il revient dans « À faire » de l'accueil, sauf si c'est fini.
+    if (!run.firstPromptAt && !run.sessionId) return;
+    const item = home?.find((i) => i.runId === run.id);
+    if (item?.column === 'done') return;
+    const key = item?.key ?? `run:${run.id}`;
+    notify(`“${item?.title ?? run.title}” is back in “To do” on the home page.`, {
+        kind: 'info',
+        key: `home-closed-${run.id}`,
+        action: { label: 'Mark done', run: () => void api.patchHomeItem(key, { column: 'done' }).catch((e: unknown) => notify(String(e))) },
+    });
 }
 
 /** Champ de renommage en place : Entrée valide, Échap annule, quitter le champ valide aussi. */
@@ -97,7 +111,7 @@ function RenameField({ run, onDone }: { run: Run; onDone: (refocus: boolean) => 
             value={value}
             autoFocus
             maxLength={200}
-            aria-label={`Nouveau titre de ${run.title}`}
+            aria-label={`New title for ${run.title}`}
             onFocus={(e) => e.currentTarget.select()}
             onChange={(e) => setValue(e.target.value)}
             onKeyDown={(e) => {
@@ -190,20 +204,20 @@ function TabMenu({ at, run, pinned, onClose, onRename }: { at: MenuAt; run: Run;
     };
 
     return createPortal(
-        <div ref={list} role="menu" aria-label={`Actions de ${run.title}`} className="menu-items rail-tab-menu" style={{ left: pos.left, top: pos.top }} onKeyDown={onKeyDown} onContextMenu={(e) => e.preventDefault()}>
+        <div ref={list} role="menu" aria-label={`Actions for ${run.title}`} className="menu-items rail-tab-menu" style={{ left: pos.left, top: pos.top }} onKeyDown={onKeyDown} onContextMenu={(e) => e.preventDefault()}>
             <div className="menu-label">{run.title}</div>
             <button role="menuitem" onClick={act(() => onRename(run.id), false)}>
-                <Glyph d={PENCIL} /> Renommer <kbd>F2</kbd>
+                <Glyph d={PENCIL} /> Rename <kbd>F2</kbd>
             </button>
             <button role="menuitem" onClick={act(() => togglePin(run.id))}>
-                <Glyph d={PIN} /> {pinned ? 'Désépingler' : 'Épingler'}
+                <Glyph d={PIN} /> {pinned ? 'Unpin' : 'Pin'}
             </button>
-            <button role="menuitem" onClick={act(() => openToRight(run.id), false)} disabled={pane !== -1} title={pane !== -1 ? 'Déjà affiché dans un volet' : undefined}>
-                <Icon name="split" size={14} /> Ouvrir à côté <kbd>{ALT}-clic</kbd>
+            <button role="menuitem" onClick={act(() => openToRight(run.id), false)} disabled={pane !== -1} title={pane !== -1 ? 'Already shown in a pane' : undefined}>
+                <Icon name="split" size={14} /> Open to the side <kbd>{ALT}-click</kbd>
             </button>
             <MenuSeparator />
-            <button role="menuitem" className="rail-tab-menu-close" onClick={act(() => void closeRun(run), false)} title="La session reste reprenable">
-                <Icon name="x" size={14} /> Fermer l'onglet
+            <button role="menuitem" className="rail-tab-menu-close" onClick={act(() => void closeRun(run), false)} title="The session can still be resumed">
+                <Icon name="x" size={14} /> Close tab
             </button>
         </div>,
         document.body,
@@ -287,7 +301,7 @@ function TabItem({ run, index, collapsed, editing, menuOpen, dragging, drop, onE
                             onEdit(run.id);
                         }
                     }}
-                    title={`${run.title}\n${run.cwd}\n${STATE_LABEL[run.state]}${hint}\n${ALT}-clic ou glisser vers la droite : ouvrir à côté${collapsed ? '' : '\nDouble-clic sur le titre : renommer'}`}
+                    title={`${run.title}\n${run.cwd}\n${STATE_LABEL[run.state]}${hint}\n${ALT}-click or drag to the right: open to the side${collapsed ? '' : '\nDouble-click the title: rename'}`}
                     aria-current={active ? 'page' : undefined}
                 >
                     {icon}
@@ -296,7 +310,7 @@ function TabItem({ run, index, collapsed, editing, menuOpen, dragging, drop, onE
                             <span className="rail-tab-title" onDoubleClick={() => onEdit(run.id)}>
                                 {run.title}
                             </span>
-                            <span className="rail-tab-meta">{run.state === 'waiting' ? 'attend ta réponse' : runMeta(run)}</span>
+                            <span className="rail-tab-meta">{run.state === 'waiting' ? 'waiting for you' : runMeta(run)}</span>
                         </span>
                     )}
                 </button>
@@ -310,16 +324,133 @@ function TabItem({ run, index, collapsed, editing, menuOpen, dragging, drop, onE
                             onMenu({ runId: run.id, x: box.left, y: box.bottom + 4, from: e.currentTarget, fromButton: true });
                         }}
                         aria-expanded={menuOpen}
-                        title="Actions de l'onglet (clic droit)"
-                        aria-label={`Actions de ${run.title}`}
+                        title="Tab actions (right-click)"
+                        aria-label={`Actions for ${run.title}`}
                         aria-haspopup="menu"
                     >
                         <Icon name="more" size={13} />
                     </button>
-                    <button className="rail-tab-close icon-button" onClick={() => void closeRun(run)} title="Fermer l'onglet (la session reste reprenable)" aria-label={`Fermer ${run.title}`}>
+                    <button className="rail-tab-close icon-button" onClick={() => void closeRun(run)} title="Close tab (the session can still be resumed)" aria-label={`Close ${run.title}`}>
                         <Icon name="x" size={13} />
                     </button>
                 </span>
+            )}
+        </div>
+    );
+}
+
+/** Onglets des sous-issues d'une même parente, et ses issues en file d'attente. */
+interface Family {
+    kind: 'family';
+    key: string;
+    repoId: number | null;
+    /** `null` : file d'attente des issues sans parente. */
+    parent: number | null;
+    title: string | null;
+    runs: Run[];
+    items: BatchItem[];
+}
+
+type Segment = { kind: 'run'; run: Run } | Family;
+
+/**
+ * Découpe une section du rail : les onglets d'une même parente (déjà côte à côte, voir `groupRuns`)
+ * forment une famille dès qu'ils sont deux, ou qu'une de ses sous-issues est en file. Les issues en
+ * file d'une parente sans onglet ouvert, puis celles sans parente, ferment la section.
+ */
+function segments(runs: Run[], items: BatchItem[], collapsed: boolean): Segment[] {
+    const result: Segment[] = [];
+    const families = new Map<string, Family>();
+    const itemsOf = (key: string): BatchItem[] => items.filter((i) => i.parentIssue !== null && familyKey(i.repoId, i.parentIssue) === key);
+    for (const run of runs) {
+        if (run.parentIssue === null || collapsed) {
+            result.push({ kind: 'run', run });
+            continue;
+        }
+        const key = familyKey(run.repoId, run.parentIssue);
+        const family = families.get(key);
+        if (family) {
+            family.runs.push(run);
+            continue;
+        }
+        const created: Family = { kind: 'family', key, repoId: run.repoId, parent: run.parentIssue, title: run.parentTitle, runs: [run], items: itemsOf(key) };
+        families.set(key, created);
+        result.push(created);
+    }
+    for (const item of items) {
+        if (item.parentIssue === null) continue;
+        const key = familyKey(item.repoId, item.parentIssue);
+        if (families.has(key)) continue;
+        const created: Family = { kind: 'family', key, repoId: item.repoId, parent: item.parentIssue, title: item.parentTitle, runs: [], items: itemsOf(key) };
+        families.set(key, created);
+        result.push(created);
+    }
+    const loose = items.filter((i) => i.parentIssue === null);
+    if (loose.length > 0) result.push({ kind: 'family', key: `queue:${loose[0]?.repoId ?? 0}`, repoId: loose[0]?.repoId ?? null, parent: null, title: null, runs: [], items: loose });
+    // Une « famille » d'un seul onglet sans file : un onglet comme les autres.
+    return result.map((segment) => (segment.kind === 'family' && segment.parent !== null && segment.runs.length === 1 && segment.items.length === 0 ? { kind: 'run' as const, run: segment.runs[0] as Run } : segment));
+}
+
+function openIssue(repoId: number, number: number): void {
+    const store = useStore.getState();
+    store.setIssues({ selected: { repoId, number } });
+    store.setPage('issues');
+}
+
+/** Une issue en file d'attente : ce qu'elle attend ; un clic l'ouvre dans la page Issues. */
+function QueueRow({ item }: { item: BatchItem }): ReactElement {
+    const failed = item.state === 'failed';
+    return (
+        <button className={`rail-queue-row ${failed ? 'failed' : ''}`} onClick={() => openIssue(item.repoId, item.issueNumber)} title={`#${item.issueNumber} ${item.title}\n${failed ? 'Failed: ' : ''}${item.detail}\nClick: open the issue (start it now, or cancel)`}>
+            <span className="rail-tab-icon">
+                <Icon name="clock" size={14} />
+            </span>
+            <span className="rail-tab-text">
+                <span className="rail-tab-title">
+                    #{item.issueNumber} {item.title.replace(/^#\d+\s*/, '')}
+                </span>
+                <span className="rail-tab-meta">{failed ? `failed · ${item.detail}` : item.detail.replace(/^waiting for /, 'waits for ')}</span>
+            </span>
+        </button>
+    );
+}
+
+/** En-tête repliable d'une famille (parente, avancement), ses onglets et sa file d'attente. */
+function RailFamily({ family, renderTab }: { family: Family; renderTab: (run: Run) => ReactElement }): ReactElement {
+    const folded = useUi((s) => s.collapsedFamilies.includes(family.key));
+    const toggleFamily = useUi((s) => s.toggleFamily);
+    const waiting = family.runs.filter((r) => r.state === 'waiting').length;
+    const working = family.runs.filter((r) => r.state === 'running' || r.state === 'starting').length;
+    const counts = [
+        family.runs.length > 0 && `${family.runs.length} tab${family.runs.length !== 1 ? 's' : ''}`,
+        working > 0 && `${working} working`,
+        waiting > 0 && `${waiting} for you`,
+        family.items.length > 0 && `${family.items.length} queued`,
+    ]
+        .filter(Boolean)
+        .join(' · ');
+    return (
+        <div className={`rail-family ${folded ? 'folded' : ''} ${waiting > 0 ? 'waiting' : ''}`} role="group" aria-label={family.parent !== null ? `Sub-issues of #${family.parent}` : 'Queue'}>
+            <div className="rail-family-head">
+                <button className="icon-button" onClick={() => toggleFamily(family.key)} aria-expanded={!folded} title={folded ? 'Show' : 'Hide'}>
+                    <Icon name={folded ? 'chevronRight' : 'chevronDown'} size={12} />
+                </button>
+                {family.parent !== null && family.repoId !== null ? (
+                    <button className="rail-family-title" onClick={() => openIssue(family.repoId as number, family.parent as number)} title={`#${family.parent} ${family.title ?? ''}\nOpen the parent issue (its sub-issues and their progress)`}>
+                        <span className="mono">#{family.parent}</span> {family.title ?? ''}
+                    </button>
+                ) : (
+                    <span className="rail-family-title">Queue</span>
+                )}
+                <span className="rail-family-count">{counts}</span>
+            </div>
+            {!folded && (
+                <div className="rail-family-body">
+                    {family.runs.map(renderTab)}
+                    {family.items.map((item) => (
+                        <QueueRow key={`${item.repoId}:${item.issueNumber}`} item={item} />
+                    ))}
+                </div>
             )}
         </div>
     );
@@ -344,24 +475,24 @@ function NewMenu({ collapsed }: { collapsed: boolean }): ReactElement {
     };
 
     return (
-        <Menu icon="plus" title="Nouveau chat ou reprise d'une session" className={`rail-new ${collapsed ? 'collapsed' : ''}`}>
-            <MenuLabel>Nouveau chat dans</MenuLabel>
-            {repos.length === 0 && <div className="muted menu-note">Aucun dépôt activé.</div>}
+        <Menu icon="plus" title="New chat or resume a session" className={`rail-new ${collapsed ? 'collapsed' : ''}`}>
+            <MenuLabel>New chat in</MenuLabel>
+            {repos.length === 0 && <div className="muted menu-note">No enabled repository.</div>}
             {repos.map((repo) => (
                 <button key={repo.id} role="menuitem" onClick={() => void newChat(repo.id)}>
                     <Icon name="chat" size={14} /> {repoLabel(repo)}
                 </button>
             ))}
             <MenuSeparator />
-            <button role="menuitem" onClick={() => openNewIntent({ intent: 'investigation' })} title="Logs, métriques, comportement en prod ou prelive ; lecture seule, se termine par un rapport">
-                <Icon name="investigate" size={14} /> Nouvelle investigation…
+            <button role="menuitem" onClick={() => openNewIntent({ intent: 'investigation' })} title="Logs, metrics, behaviour in prod or prelive; read-only, ends with a report">
+                <Icon name="investigate" size={14} /> New investigation…
             </button>
-            <button role="menuitem" onClick={() => openNewIntent({ intent: 'question' })} title="Comprendre le code ; lecture seule, effort bas">
-                <Icon name="question" size={14} /> Nouvelle question sur le code…
+            <button role="menuitem" onClick={() => openNewIntent({ intent: 'question' })} title="Understand the code; read-only, low effort">
+                <Icon name="question" size={14} /> New question about the code…
             </button>
             <MenuSeparator />
             <button role="menuitem" onClick={() => setPalette(true)}>
-                <Icon name="history" size={14} /> Reprendre une session… <kbd>{MOD}K</kbd>
+                <Icon name="history" size={14} /> Resume a session… <kbd>{MOD}K</kbd>
             </button>
         </Menu>
     );
@@ -375,6 +506,7 @@ function NewMenu({ collapsed }: { collapsed: boolean }): ReactElement {
 export function Rail(): ReactElement {
     const runs = useStore((s) => s.runs);
     const repos = useStore((s) => s.repos);
+    const queued = useStore((s) => s.batch);
     const collapsed = useUi((s) => s.railCollapsed);
     const toggleRail = useUi((s) => s.toggleRail);
     const setPalette = useUi((s) => s.setPalette);
@@ -420,6 +552,38 @@ export function Rail(): ReactElement {
     const filtering = waitingOnly && !collapsed;
     const shown = filtering ? groups.map((g) => ({ ...g, runs: g.runs.filter((r) => r.state === 'waiting') })).filter((g) => g.runs.length > 0) : groups;
     const menuRun = menu ? runs.find((r) => r.id === menu.runId) : undefined;
+    // Issues de lots en file (ou en échec) : sous leur parente, ou dans une famille « Queue » du dépôt.
+    const repoOfItem = new Map(repos.map((r) => [r.id, repoLabel(r, false)]));
+    const itemRepo = (item: BatchItem): string => repoOfItem.get(item.repoId) ?? 'No repository';
+    if (!filtering && !collapsed) {
+        for (const name of new Set(queued.map(itemRepo))) if (!shown.some((g) => !g.pinned && g.repo === name)) shown.push({ key: `repo:${name}`, repo: name, pinned: false, runs: [] });
+    }
+
+    const renderTab = (run: Run): ReactElement => (
+        <TabItem
+            key={run.id}
+            run={run}
+            index={rank.get(run.id) ?? 0}
+            collapsed={collapsed}
+            editing={!collapsed && editingId === run.id}
+            menuOpen={menu?.runId === run.id}
+            dragging={dragged?.id === run.id}
+            drop={dropAt?.id === run.id ? dropAt.side : null}
+            onEdit={setEditingId}
+            onMenu={openMenu}
+            onDragStart={(r) => {
+                // Après coup : un changement de classe pendant `dragstart` se verrait sur l'image glissée.
+                const section = sectionOf.get(r.id) ?? '';
+                dragId.current = r.id;
+                requestAnimationFrame(() => {
+                    if (dragId.current === r.id) setDragged({ id: r.id, section });
+                });
+            }}
+            onDragOver={onDragOver}
+            onDrop={onDrop}
+            onDragEnd={endDrag}
+        />
+    );
 
     const sideOf = (e: DragEvent<HTMLDivElement>): DropSide => {
         const box = e.currentTarget.getBoundingClientRect();
@@ -450,21 +614,21 @@ export function Rail(): ReactElement {
     };
 
     return (
-        <nav ref={nav} className={`rail ${collapsed ? 'collapsed' : ''}`} aria-label="Navigation principale" style={collapsed || width === undefined ? undefined : { width }}>
+        <nav ref={nav} className={`rail ${collapsed ? 'collapsed' : ''}`} aria-label="Main navigation" style={collapsed || width === undefined ? undefined : { width }}>
             <div className="rail-head">
                 {!collapsed && (
                     <span className="brand">
                         clauded<span className="brand-dim">_git</span>
                     </span>
                 )}
-                <button className="icon-button" onClick={toggleRail} title={`${collapsed ? 'Déplier' : 'Replier'} le rail (${MOD}B)`} aria-label={collapsed ? 'Déplier le rail' : 'Replier le rail'}>
+                <button className="icon-button" onClick={toggleRail} title={`${collapsed ? 'Expand' : 'Collapse'} the rail (${MOD}B)`} aria-label={collapsed ? 'Expand the rail' : 'Collapse the rail'}>
                     <Icon name="sidebar" />
                 </button>
             </div>
 
-            <button className="rail-search" onClick={() => setPalette(true)} title={`Rechercher un onglet, une session, une action (${MOD}K)`}>
+            <button className="rail-search" onClick={() => setPalette(true)} title={`Search for a tab, a session, an action (${MOD}K)`}>
                 <Icon name="search" size={15} />
-                <span className="rail-label">Rechercher…</span>
+                <span className="rail-label">Search…</span>
                 <kbd className="rail-label">{MOD}K</kbd>
             </button>
 
@@ -475,16 +639,16 @@ export function Rail(): ReactElement {
             </div>
 
             <div className="rail-section">
-                <span className="rail-label">Onglets</span>
+                <span className="rail-label">Tabs</span>
                 {!collapsed && runs.length > 0 && <span className="rail-count">{runs.length}</span>}
                 {!collapsed && (waiting > 0 || waitingOnly) && (
                     <button
                         className={`rail-waiting ${waitingOnly ? 'on' : ''}`}
                         onClick={() => setWaitingOnly(!waitingOnly)}
                         aria-pressed={waitingOnly}
-                        title={waitingOnly ? 'Afficher tous les onglets' : "N'afficher que les onglets qui attendent ta réponse"}
+                        title={waitingOnly ? 'Show all tabs' : 'Only show tabs waiting for your reply'}
                     >
-                        {waiting} à toi
+                        {waiting} for you
                         {waitingOnly && <Icon name="x" size={11} />}
                     </button>
                 )}
@@ -498,12 +662,12 @@ export function Rail(): ReactElement {
                     if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDropAt(null);
                 }}
             >
-                {runs.length === 0 && !collapsed && <div className="muted rail-empty">Aucun onglet. Lance un chat avec « + » ou ouvre une issue.</div>}
+                {runs.length === 0 && queued.length === 0 && !collapsed && <div className="muted rail-empty">No tabs. Start a chat with “+” or open an issue.</div>}
                 {runs.length > 0 && filtering && shown.length === 0 && (
                     <div className="muted rail-empty">
-                        Aucun onglet n'attend ta réponse.{' '}
+                        No tab is waiting for your reply.{' '}
                         <button className="link" onClick={() => setWaitingOnly(false)}>
-                            Tout afficher
+                            Show all
                         </button>
                     </div>
                 )}
@@ -515,47 +679,31 @@ export function Rail(): ReactElement {
                                 {group.repo}
                             </div>
                         )}
-                        {group.runs.map((run) => (
-                            <TabItem
-                                key={run.id}
-                                run={run}
-                                index={rank.get(run.id) ?? 0}
-                                collapsed={collapsed}
-                                editing={!collapsed && editingId === run.id}
-                                menuOpen={menu?.runId === run.id}
-                                dragging={dragged?.id === run.id}
-                                drop={dropAt?.id === run.id ? dropAt.side : null}
-                                onEdit={setEditingId}
-                                onMenu={openMenu}
-                                onDragStart={(r) => {
-                                    // Après coup : un changement de classe pendant `dragstart` se verrait sur l'image glissée.
-                                    const section = sectionOf.get(r.id) ?? '';
-                                    dragId.current = r.id;
-                                    requestAnimationFrame(() => {
-                                        if (dragId.current === r.id) setDragged({ id: r.id, section });
-                                    });
-                                }}
-                                onDragOver={onDragOver}
-                                onDrop={onDrop}
-                                onDragEnd={endDrag}
-                            />
-                        ))}
+                        {segments(group.runs, group.pinned || filtering || collapsed ? [] : queued.filter((item) => itemRepo(item) === group.repo), collapsed).map((segment) =>
+                            segment.kind === 'run' ? (
+                                renderTab(segment.run)
+                            ) : (
+                                <RailFamily key={segment.key} family={segment} renderTab={renderTab} />
+                            ),
+                        )}
                     </div>
                 ))}
             </div>
 
+            <ProgressDock collapsed={collapsed} />
             <div className="rail-foot">
                 {collapsed ? <UsageButton /> : <UsageDetails />}
+                <WorktreeUsage collapsed={collapsed} />
                 <div className="rail-foot-row">
-                    <NavItem page="repos" label="Dépôts" icon="settings" collapsed={collapsed} />
+                    <NavItem page="repos" label="Settings" icon="settings" collapsed={collapsed} />
                     {!collapsed && (
-                        <button className="icon-button" onClick={() => setShortcuts(true)} title="Raccourcis clavier (?)" aria-label="Raccourcis clavier">
+                        <button className="icon-button" onClick={() => setShortcuts(true)} title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts">
                             <Icon name="keyboard" />
                         </button>
                     )}
                 </div>
             </div>
-            {!collapsed && <ResizeHandle sizeKey="rail" current={() => nav.current?.offsetWidth ?? 248} min={184} max={440} direction={1} label="Largeur du rail" className="edge-right" />}
+            {!collapsed && <ResizeHandle sizeKey="rail" current={() => nav.current?.offsetWidth ?? 248} min={184} max={440} direction={1} label="Rail width" className="edge-right" />}
             {menu && menuRun && !collapsed && <TabMenu at={menu} run={menuRun} pinned={pinnedRuns.includes(menuRun.id)} onClose={closeMenu} onRename={setEditingId} />}
         </nav>
     );

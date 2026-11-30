@@ -1,11 +1,17 @@
 import type {
     ArtifactFile,
     BatchAnalysis,
+    BatchEdits,
     BatchItem,
     BatchResult,
     BrunoState,
     CleanupList,
+    WorktreeStats,
     ExistingBranch,
+    HomeItem,
+    HomeItemPatch,
+    HomeOpenResult,
+    NewHomeNote,
     RunLinks,
     InvestigationEnv,
     InvestigationReport,
@@ -30,6 +36,8 @@ import type {
     RunType,
     SessionHistoryItem,
     SkillInfo,
+    FalsePositiveSuggestion,
+    FalsePositivesInfo,
     SpecFile,
     SpecIssue,
     SpecPlan,
@@ -96,7 +104,7 @@ async function send<T>(method: string, url: string, body?: unknown): Promise<T> 
     });
     const payload = (await response.json().catch(() => ({}))) as T & { error?: string; message?: string; protected?: string };
     // Erreur levée côté serveur : Fastify met le texte dans `message` (et « Internal Server Error » dans `error`).
-    if (!response.ok) throw new ApiError(payload.message ?? payload.error ?? `${method} ${url} : ${response.status}`, response.status, payload.protected);
+    if (!response.ok) throw new ApiError(payload.message ?? payload.error ?? `${method} ${url}: ${response.status}`, response.status, payload.protected);
     return payload;
 }
 
@@ -121,6 +129,7 @@ export interface Profile {
     bruno: string | null;
     implementMcp: 'project' | 'none' | 'all';
     commitModel: string;
+    conflictModel: string;
 }
 
 export const api = {
@@ -150,8 +159,10 @@ export const api = {
     branchChat: (repoId: number, number: number, opId?: string) => request<{ run: Run; draft: string }>('POST', `/api/repos/${repoId}/issues/${number}/branch-chat`, { opId }),
     implement: (repoId: number, number: number, planMode: boolean, opId?: string) => request<Run>('POST', `/api/repos/${repoId}/issues/${number}/implement`, { planMode, opId }),
     /** Dépendances entre des issues (et envers des issues/PR hors sélection) ; `claude` ajoute l'avis de Claude. */
-    dependencies: (repoId: number, issues: number[], claude = false) => request<BatchAnalysis>('POST', `/api/repos/${repoId}/issues/dependencies`, { issues, claude }),
+    dependencies: (repoId: number, issues: number[], options: { claude?: boolean; refresh?: boolean } = {}) => request<BatchAnalysis>('POST', `/api/repos/${repoId}/issues/dependencies`, { issues, ...options }),
+    saveBatchEdits: (repoId: number, issues: number[], edits: BatchEdits) => request<{ ok: true }>('PUT', `/api/repos/${repoId}/issues/dependencies/edits`, { issues, edits }),
     batch: (repoId: number, body: { issues: number[]; dependencies: Array<Pick<IssueDependency, 'issue' | 'dependsOn'>>; links?: Array<Pick<IssueDependency, 'issue' | 'dependsOn'>>; planMode: boolean; opId?: string }) => request<BatchResult>('POST', `/api/repos/${repoId}/issues/batch`, body),
+    worktrees: (fresh = false) => request<WorktreeStats>('GET', `/api/worktrees${fresh ? '?fresh=1' : ''}`),
     cleanup: (repoId: number) => request<CleanupList>('GET', `/api/repos/${repoId}/cleanup`),
     /** Lance la suppression en tâche de fond : le job rendu se suit par websocket. */
     runCleanup: (repoId: number, ids: string[]) => request<JobInfo>('POST', `/api/repos/${repoId}/cleanup`, { ids }),
@@ -169,6 +180,8 @@ export const api = {
     report: (runId: number) => request<InvestigationReport>('GET', `/api/runs/${runId}/report`),
     publishReport: (runId: number) => request<Run>('POST', `/api/runs/${runId}/report/publish`),
     fixFromReport: (runId: number, opId?: string) => request<Run>('POST', `/api/runs/${runId}/report/fix`, { opId }),
+    implementHere: (runId: number, compact: boolean, opId?: string) => request<Run>('POST', `/api/runs/${runId}/implement-here`, { compact, opId }),
+    implementationToPr: (runId: number) => request<Run>('POST', `/api/runs/${runId}/to-pr`),
     openRun: (id: number) => request<Run>('POST', `/api/runs/${id}/open`),
     closeRun: (id: number) => request<Run>('POST', `/api/runs/${id}/close`),
     renameRun: (id: number, title: string) => request<Run>('PATCH', `/api/runs/${id}`, { title }),
@@ -191,7 +204,8 @@ export const api = {
     mergeIntegrationFor: (repoId: number, target: { issueNumber: number } | { prNumber: number }) => request<JobInfo>('POST', `/api/repos/${repoId}/merge-integration`, target),
     /** Merge de master dans la branche d'une issue ou d'une PR, hors onglet. */
     mergeBaseFor: (repoId: number, target: { issueNumber: number } | { prNumber: number }) => request<JobInfo>('POST', `/api/repos/${repoId}/merge-base`, target),
-    resolveMerge:(jobId: string) => request<Run>('POST', `/api/jobs/${jobId}/resolve-merge`),
+    /** `run` : le chat qui résout ; `job` : l'agent qui résout en arrière-plan. */
+    resolveMerge: (jobId: string, chat = false) => request<{ run: Run; job?: undefined } | { job: JobInfo; run?: undefined }>('POST', `/api/jobs/${jobId}/resolve-merge`, { chat }),
     runPull: (id: number) => request<{ pull: PullDetail | null }>('GET', `/api/runs/${id}/pull`),
     startReview: (id: number) => request<{ ok: true }>('POST', `/api/runs/${id}/review`),
     sendReviewComments: (id: number) => request<{ sent: number }>('POST', `/api/runs/${id}/review-comments`),
@@ -206,17 +220,29 @@ export const api = {
     pullDiff: (repoId: number, number: number) => request<{ patch: string }>('GET', `/api/repos/${repoId}/pulls/${number}/diff`),
     openPull: (repoId: number, number: number, review: boolean, opId?: string) => request<Run>('POST', `/api/repos/${repoId}/pulls/${number}/open`, { review, opId }),
     skills: (repoId: number) => request<SkillInfo[]>('GET', `/api/repos/${repoId}/skills`),
+    falsePositives: (repoId: number) => request<{ info: FalsePositivesInfo | null }>('GET', `/api/repos/${repoId}/false-positives`),
+    suggestFalsePositive: (repoId: number, input: { comment: string; reason: string; path?: string; code?: string }) => request<FalsePositiveSuggestion>('POST', `/api/repos/${repoId}/false-positives/suggest`, input),
+    addFalsePositive: (repoId: number, line: string) => request<FalsePositivesInfo>('POST', `/api/repos/${repoId}/false-positives`, { line }),
+    openFalsePositives: (repoId: number) => request<{ ok: true }>('POST', `/api/repos/${repoId}/false-positives/open`),
     review: (repoId: number, number: number) => request<ReviewState>('GET', `/api/repos/${repoId}/pulls/${number}/review`),
     patchReview: (repoId: number, number: number, patch: { body?: string; event?: ReviewEvent }) => request<ReviewState>('PATCH', `/api/repos/${repoId}/pulls/${number}/review`, patch),
     addDraft: (repoId: number, number: number, draft: Omit<ReviewDraft, 'id' | 'source'>) => request<ReviewState>('POST', `/api/repos/${repoId}/pulls/${number}/review/drafts`, draft),
-    patchDraft: (repoId: number, number: number, id: number, patch: Partial<Pick<ReviewDraft, 'body' | 'label'>>) => request<ReviewState>('PATCH', `/api/repos/${repoId}/pulls/${number}/review/drafts/${id}`, patch),
+    patchDraft: (repoId: number, number: number, id: number, patch: Partial<Pick<ReviewDraft, 'body' | 'label' | 'line' | 'startLine' | 'side'>>) => request<ReviewState>('PATCH', `/api/repos/${repoId}/pulls/${number}/review/drafts/${id}`, patch),
     deleteDraft: (repoId: number, number: number, id: number) => request<ReviewState>('DELETE', `/api/repos/${repoId}/pulls/${number}/review/drafts/${id}`),
+    deleteDrafts: (repoId: number, number: number, ids: number[]) => request<ReviewState>('POST', `/api/repos/${repoId}/pulls/${number}/review/drafts/delete`, { ids }),
+    adoptDrafts: (repoId: number, number: number, runId: number) => request<ReviewState>('POST', `/api/repos/${repoId}/pulls/${number}/review/adopt`, { runId }),
     publishReview: (repoId: number, number: number) => request<ReviewState>('POST', `/api/repos/${repoId}/pulls/${number}/review/publish`),
 
     /** Liens GitHub d'un onglet : son issue et sa PR, ou sa PR et ses issues. */
     runLinks: (runId: number) => request<RunLinks>('GET', `/api/runs/${runId}/links`),
     artifacts: (runId: number) => request<ArtifactFile[]>('GET', `/api/runs/${runId}/artifacts`),
     specs: () => request<Run[]>('GET', '/api/specs'),
+    home: () => request<HomeItem[]>('GET', '/api/home'),
+    createNote: (body: NewHomeNote) => request<HomeItem>('POST', '/api/home/notes', body),
+    patchHomeItem: (key: string, patch: HomeItemPatch) => request<{ ok: true }>('PATCH', `/api/home/items/${encodeURIComponent(key)}`, patch),
+    deleteHomeItem: (key: string) => request<{ ok: true }>('DELETE', `/api/home/items/${encodeURIComponent(key)}`),
+    classifyHomeItem: (key: string) => request<{ ok: true }>('POST', `/api/home/items/${encodeURIComponent(key)}/classify`),
+    openHomeItem: (key: string, repoId?: number, opId?: string) => request<HomeOpenResult>('POST', `/api/home/items/${encodeURIComponent(key)}/open`, { ...(repoId === undefined ? {} : { repoId }), ...(opId ? { opId } : {}) }),
     /** Nouvel onglet spec dans un dépôt ou un dossier (créé au besoin) ; `draft` = consigne pour la saisie. */
     startSpec: (body: { repoId?: number; cwd?: string; file?: string }) => request<{ run: Run; draft: string }>('POST', '/api/specs', body),
     spec: (runId: number) => request<SpecFile>('GET', `/api/runs/${runId}/spec`),

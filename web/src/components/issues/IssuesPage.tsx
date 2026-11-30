@@ -8,7 +8,7 @@ import { GitMenu } from '../MergeIntegration';
 import { Icon } from '../Icon';
 import { Menu } from '../Menu';
 import { OpenMenu } from '../OpenMenu';
-import { withProgress } from '../Progress';
+import { busyIn, implementKey, revealRun, viewAtStart, withProgress } from '../Progress';
 import { stateDot } from '../Tabs';
 import { ViewSwitch, type ViewOption } from '../ViewSwitch';
 import { BrunoButton } from '../BrunoButton';
@@ -17,6 +17,7 @@ import { BatchDialog } from './BatchDialog';
 import { ExistingBranchDialog, openBranchChat } from './ExistingBranch';
 import { IssueBody, labelStyle, timeAgo } from './IssueBody';
 import type { BatchItem, ExistingBranch, Issue, IssueFilter, IssueState, Repo, Run } from '../../../../shared/protocol';
+import { isImplementation } from '../../../../shared/protocol';
 import { useUi } from '../../ui';
 import { openNewIntent } from '../NewIntentDialog';
 
@@ -44,14 +45,14 @@ function groupByStatus(issues: Issue[]): StatusGroup[] {
 }
 
 const FILTERS: Array<ViewOption<IssueFilter>> = [
-    { value: 'assigned', label: 'Assignées', title: 'Assignées à moi' },
-    { value: 'created', label: 'Créées', title: 'Créées par moi' },
-    { value: 'all', label: 'Toutes', title: 'Toutes les issues des dépôts' },
+    { value: 'assigned', label: 'Assigned', title: 'Assigned to me' },
+    { value: 'created', label: 'Created', title: 'Created by me' },
+    { value: 'all', label: 'All', title: 'All issues in the repositories' },
 ];
 const STATES: Array<ViewOption<IssueState>> = [
-    { value: 'open', label: 'Ouvertes' },
-    { value: 'closed', label: 'Fermées' },
-    { value: 'all', label: 'Toutes', title: 'Ouvertes et fermées' },
+    { value: 'open', label: 'Open' },
+    { value: 'closed', label: 'Closed' },
+    { value: 'all', label: 'All', title: 'Open and closed' },
 ];
 
 /* ---------------------------------------------------------------------------------------------
@@ -164,9 +165,9 @@ export function SearchField({ value, onChange, inputRef, onLeave, label }: { val
                 ref={inputRef}
                 type="search"
                 value={value}
-                placeholder="Filtrer…"
+                placeholder="Filter…"
                 aria-label={label}
-                title={`${label} (raccourci /). Ne cherche que dans ce qui est chargé.`}
+                title={`${label} (shortcut /). Only searches what is loaded.`}
                 onChange={(e) => onChange(e.target.value)}
                 onKeyDown={(e) => {
                     if (e.key === 'Escape' && value) {
@@ -184,7 +185,7 @@ export function SearchField({ value, onChange, inputRef, onLeave, label }: { val
 
 export function RefreshButton({ loading, onClick }: { loading: boolean; onClick: () => void }): ReactElement {
     return (
-        <button className={`icon-button list-refresh ${loading ? 'loading' : ''}`} onClick={onClick} disabled={loading} title={loading ? 'Chargement…' : 'Recharger depuis GitHub'} aria-label="Recharger depuis GitHub">
+        <button className={`icon-button list-refresh ${loading ? 'loading' : ''}`} onClick={onClick} disabled={loading} title={loading ? 'Loading…' : 'Reload from GitHub'} aria-label="Reload from GitHub">
             <Icon name="refresh" size={15} />
         </button>
     );
@@ -197,11 +198,11 @@ export function DetailBar({ repo, url, onClose }: { repo: Repo | undefined; url:
             <span className="muted mono">{repo ? `${repo.owner}/${repo.name}` : ''}</span>
             <span className="spacer" />
             {url && (
-                <a className="icon-button" href={url} target="_blank" rel="noreferrer" title="Ouvrir sur GitHub" aria-label="Ouvrir sur GitHub">
+                <a className="icon-button" href={url} target="_blank" rel="noreferrer" title="Open on GitHub" aria-label="Open on GitHub">
                     <Icon name="external" size={14} />
                 </a>
             )}
-            <button className="icon-button" onClick={onClose} title="Fermer le détail (Échap)" aria-label="Fermer le détail">
+            <button className="icon-button" onClick={onClose} title="Close details (Esc)" aria-label="Close details">
                 <Icon name="x" size={14} />
             </button>
         </div>
@@ -211,7 +212,7 @@ export function DetailBar({ repo, url, onClose }: { repo: Repo | undefined; url:
 /** Pas de worktree : le menu « Ouvrir » reste à sa place, désactivé, pour dire ce qui le crée. */
 export function NoWorktreeMenu({ hint }: { hint: string }): ReactElement {
     return (
-        <Menu label="Ouvrir" icon="external" title={`Pas encore de worktree : ${hint}`} disabled>
+        <Menu label="Open" icon="external" title={`No worktree yet: ${hint}`} disabled>
             {null}
         </Menu>
     );
@@ -230,16 +231,16 @@ function IssueRow({ issue, repoId, run, waiting, selected, checked, onCheck, onC
                 tabIndex={-1}
                 checked={checked}
                 onChange={(e) => onCheck(e.target.checked)}
-                aria-label={`Cocher l'issue #${issue.number}`}
-                title="Sélectionner pour implémenter plusieurs issues en même temps (x au clavier)"
+                aria-label={`Check issue #${issue.number}`}
+                title="Select to implement several issues at once (x on the keyboard)"
             />
             <div className="issue-row" onClick={onClick}>
-                <span className={`badge ${issue.state === 'OPEN' ? 'open' : 'closed'}`} title={issue.state === 'OPEN' ? 'ouverte' : 'fermée'} />
+                <span className={`badge ${issue.state === 'OPEN' ? 'open' : 'closed'}`} title={issue.state === 'OPEN' ? 'open' : 'closed'} />
                 <span className="issue-row-number">#{issue.number}</span>
                 <span className="issue-row-title">
                     {waiting && (
                         <span className={`batch-tag ${waiting.state}`} title={waiting.detail}>
-                            {waiting.state === 'waiting' ? `◷ ${waiting.detail}` : '✗ lancement en échec'}
+                            {waiting.state === 'waiting' ? `◷ ${waiting.detail}` : '✗ launch failed'}
                         </span>
                     )}
                     {issue.title}
@@ -247,7 +248,7 @@ function IssueRow({ issue, repoId, run, waiting, selected, checked, onCheck, onC
                     {issue.subIssues.length > 0 && (
                         <span className="muted">
                             {' '}
-                            · {issue.subIssues.filter((s) => s.state === 'CLOSED').length}/{issue.subIssues.length} sous-issues
+                            · {issue.subIssues.filter((s) => s.state === 'CLOSED').length}/{issue.subIssues.length} sub-issues
                         </span>
                     )}
                 </span>
@@ -260,7 +261,7 @@ function IssueRow({ issue, repoId, run, waiting, selected, checked, onCheck, onC
                 </span>
                 <span className="issue-row-local">
                     {run && (
-                        <span title={`onglet ${run.state}${run.prUrl ? ' · PR ouverte' : ''}`}>
+                        <span title={`tab ${run.state}${run.prUrl ? ' · PR open' : ''}`}>
                             {stateDot(run.state)}
                             {run.prUrl ? ' PR' : ''}
                         </span>
@@ -279,12 +280,12 @@ function WaitingBlock({ item, busy, onStart }: { item: BatchItem | undefined; bu
     const waiting = item.state === 'waiting';
     return (
         <div className={`batch-waiting ${item.state}`}>
-            <span>{waiting ? `◷ Lot : ${item.detail}` : `✗ Lancement en échec : ${item.detail}`}</span>
-            <button className="small" disabled={busy} onClick={onStart} title="Lancer sans attendre (empilée sur les dépendances qui ont déjà une PR)">
-                {waiting ? 'Lancer maintenant' : 'Relancer'}
+            <span>{waiting ? `◷ Batch: ${item.detail}` : `✗ Launch failed: ${item.detail}`}</span>
+            <button className="small" disabled={busy} onClick={onStart} title="Start without waiting (stacked on the dependencies that already have a PR)">
+                {waiting ? 'Start now' : 'Restart'}
             </button>
-            <button className="small" onClick={() => void api.cancelBatchItem(item.repoId, item.issueNumber).catch((e: unknown) => notify(String(e)))} title="Retirer du lot">
-                Retirer
+            <button className="small" onClick={() => void api.cancelBatchItem(item.repoId, item.issueNumber).catch((e: unknown) => notify(String(e)))} title="Remove from the batch">
+                Remove
             </button>
         </div>
     );
@@ -308,6 +309,7 @@ export function IssuesPage(): ReactElement {
     const [batchOpen, setBatchOpen] = useState(false);
     const [query, setQuery] = useState('');
     const batch = useStore((s) => s.batch);
+    const operations = useStore((s) => s.operations);
     const checked = issues.checked;
     const pageRef = useRef<HTMLDivElement>(null);
     const listRef = useRef<HTMLDivElement>(null);
@@ -343,7 +345,7 @@ export function IssuesPage(): ReactElement {
         }
     };
 
-    const implementRun = (repoId: number, number: number): Run | undefined => runs.find((r) => r.repoId === repoId && r.issueNumber === number && r.type === 'implement');
+    const implementRun = (repoId: number, number: number): Run | undefined => runs.find((r) => r.repoId === repoId && r.issueNumber === number && isImplementation(r));
 
     const chat = async (repoId: number, number: number): Promise<void> => {
         setBusy(true);
@@ -359,25 +361,32 @@ export function IssuesPage(): ReactElement {
         }
     };
 
-    /** Une branche déjà travaillée est signalée d'abord ; `force` relance l'implémentation dessus. */
+    /**
+     * Une branche déjà travaillée est signalée d'abord ; `force` relance l'implémentation dessus. Le
+     * lancement se fait en arrière-plan (dock en bas à gauche) : on reste libre d'aller ailleurs.
+     */
     const implement = async (repoId: number, number: number, force = false): Promise<void> => {
-        setBusy(true);
-        try {
-            if (!force) {
+        if (!force) {
+            setBusy(true);
+            try {
                 const { branch } = await api.existingBranch(repoId, number);
                 if (branch) {
                     setExisting({ repoId, number, branch });
                     return;
                 }
+            } catch (error) {
+                notify(String(error));
+                return;
+            } finally {
+                setBusy(false);
             }
-            const run = await withProgress(`Implémentation de l'issue #${number}`, (opId) => api.implement(repoId, number, planMode, opId));
-            upsertRun(run);
-            setActive(run.id);
-        } catch (error) {
-            // Une erreur du lancement reste affichée dans le loader ; celle de la vérification, en notification.
-            if (!useStore.getState().progress) notify(String(error));
-        } finally {
-            setBusy(false);
+        }
+        const stayed = viewAtStart();
+        try {
+            const run = await withProgress(`Implementing issue #${number}`, (opId) => api.implement(repoId, number, planMode, opId), { keys: [implementKey(repoId, number)] });
+            revealRun(run, stayed, `Issue #${number}`);
+        } catch {
+            // L'erreur est restée affichée dans le dock.
         }
     };
 
@@ -388,21 +397,18 @@ export function IssuesPage(): ReactElement {
     /** Coche/décoche une issue ; la sélection reste dans un seul dépôt (un lot = un dépôt). */
     const check = (repoId: number, numbers: number[], on: boolean): void => {
         const current = checked?.repoId === repoId ? checked.numbers : [];
-        if (on && checked && checked.repoId !== repoId && checked.numbers.length > 0) notify('Sélection remise à zéro : un lot ne concerne qu\'un dépôt.');
+        if (on && checked && checked.repoId !== repoId && checked.numbers.length > 0) notify('Selection reset: a batch covers a single repository.');
         const next = on ? [...new Set([...current, ...numbers])] : current.filter((n) => !numbers.includes(n));
         setIssues({ checked: next.length ? { repoId, numbers: next } : null });
     };
 
     const startWaiting = async (repoId: number, number: number): Promise<void> => {
-        setBusy(true);
+        const stayed = viewAtStart();
         try {
-            const run = await api.startBatchItem(repoId, number);
-            upsertRun(run);
-            setActive(run.id);
-        } catch (error) {
-            notify(String(error));
-        } finally {
-            setBusy(false);
+            const run = await withProgress(`Starting issue #${number} now`, () => api.startBatchItem(repoId, number), { keys: [implementKey(repoId, number)] });
+            revealRun(run, stayed, `Issue #${number}`);
+        } catch {
+            // L'erreur reste affichée dans le dock.
         }
     };
 
@@ -449,8 +455,8 @@ export function IssuesPage(): ReactElement {
     return (
         <div className="issues-page" ref={pageRef}>
             <div className="issues-toolbar list-toolbar">
-                <select value={issues.repoId ?? ''} onChange={(e) => setIssues({ repoId: e.target.value ? Number(e.target.value) : null, selected: null })} aria-label="Dépôt" title="Dépôt">
-                    <option value="">Tous les dépôts</option>
+                <select value={issues.repoId ?? ''} onChange={(e) => setIssues({ repoId: e.target.value ? Number(e.target.value) : null, selected: null })} aria-label="Repository" title="Repository">
+                    <option value="">All repositories</option>
                     {repos.map((repo) => (
                         <option key={repo.id} value={repo.id}>
                             {repo.owner}/{repo.name}
@@ -458,27 +464,27 @@ export function IssuesPage(): ReactElement {
                     ))}
                 </select>
                 <ViewSwitch<IssueFilter> label="Issues" value={issues.filter} onChange={(filter) => setIssues({ filter })} options={FILTERS} />
-                <ViewSwitch<IssueState> label="État" value={issues.state} onChange={(state) => setIssues({ state })} options={STATES} />
-                <SearchField value={query} onChange={setQuery} inputRef={searchRef} onLeave={() => listRef.current?.focus()} label="Filtrer les issues" />
+                <ViewSwitch<IssueState> label="State" value={issues.state} onChange={(state) => setIssues({ state })} options={STATES} />
+                <SearchField value={query} onChange={setQuery} inputRef={searchRef} onLeave={() => listRef.current?.focus()} label="Filter issues" />
                 <RefreshButton loading={issues.loading} onClick={() => void load(true)} />
                 <span className="spacer" />
                 {checked && (
                     <div className="batch-bar">
                         <span>
-                            {checked.numbers.length} issue{checked.numbers.length > 1 ? 's' : ''} cochée{checked.numbers.length > 1 ? 's' : ''}
+                            {checked.numbers.length} issue{checked.numbers.length !== 1 ? 's' : ''} checked
                             <span className="muted"> · {repoById.get(checked.repoId)?.name ?? ''}</span>
                         </span>
-                        <button className="primary small" onClick={() => setBatchOpen(true)} title="Voir les dépendances puis lancer les implémentations en parallèle">
-                            Implémenter…
+                        <button className="primary small" onClick={() => setBatchOpen(true)} title="Review the dependencies, then start the implementations in parallel">
+                            Implement…
                         </button>
-                        <button className="icon-button" onClick={() => setIssues({ checked: null })} title="Vider la sélection" aria-label="Vider la sélection">
+                        <button className="icon-button" onClick={() => setIssues({ checked: null })} title="Clear the selection" aria-label="Clear the selection">
                             <Icon name="x" size={14} />
                         </button>
                     </div>
                 )}
                 {repos.length === 0 && (
                     <button className="link" onClick={() => setPage('repos')}>
-                        Aucun dépôt GitHub actif : en ajouter
+                        No active GitHub repository: add one
                     </button>
                 )}
             </div>
@@ -488,7 +494,7 @@ export function IssuesPage(): ReactElement {
                     ref={listRef}
                     role="listbox"
                     tabIndex={0}
-                    aria-label="Issues : j / k pour naviguer, Entrée pour implémenter, x pour cocher"
+                    aria-label="Issues: j / k to navigate, Enter to implement, x to check"
                     aria-activedescendant={selected && selectedIndex !== -1 ? rowId(selected.repoId, selected.number) : undefined}
                     aria-busy={issues.loading}
                 >
@@ -501,7 +507,10 @@ export function IssuesPage(): ReactElement {
                                 <span className="muted">{shown.length === entry.issues.length ? entry.issues.length : `${shown.length} / ${entry.issues.length}`}</span>
                                 {entry.error && (
                                     <span className="error" title={entry.error}>
-                                        erreur GitHub
+                                        GitHub error
+                                        <button className="small error-inline-retry" onClick={() => void load(true)}>
+                                            Retry
+                                        </button>
                                     </span>
                                 )}
                                 <span className="spacer" />
@@ -518,7 +527,7 @@ export function IssuesPage(): ReactElement {
                                         // Pas de sous-titre quand aucune issue du dépôt n'a de statut.
                                         shown.some((i) => i.status !== null) && (
                                             <div className="issues-status-head">
-                                                <span className="muted">Sans statut</span>
+                                                <span className="muted">No status</span>
                                                 <span className="muted">{group.issues.length}</span>
                                             </div>
                                         )
@@ -538,18 +547,18 @@ export function IssuesPage(): ReactElement {
                                     ))}
                                 </div>
                             ))}
-                            {entry.issues.length === 0 && !entry.error && <div className="muted pad">aucune issue</div>}
+                            {entry.issues.length === 0 && !entry.error && <div className="muted pad">no issues</div>}
                             {entry.nextCursor && (
                                 <div className="issues-more">
                                     <button className="issues-more-button" disabled={loadingMore === entry.repoId} onClick={() => void loadMore(entry.repoId)}>
-                                        {loadingMore === entry.repoId ? 'Chargement…' : 'Charger la suite ↓'}
+                                        {loadingMore === entry.repoId ? 'Loading…' : 'Load more ↓'}
                                     </button>
-                                    <span className="muted">{entry.issues.length} issues chargées</span>
+                                    <span className="muted">{entry.issues.length} issues loaded</span>
                                 </div>
                             )}
                         </div>
                     ))}
-                    {sections.length === 0 && !issues.loading && <div className="muted list-empty">{query.trim() && issues.byRepo.length > 0 ? `Aucune issue chargée ne correspond à « ${query.trim()} ».` : 'Rien à afficher.'}</div>}
+                    {sections.length === 0 && !issues.loading && <div className="muted list-empty">{query.trim() && issues.byRepo.length > 0 ? `No loaded issue matches “${query.trim()}”.` : 'Nothing to show.'}</div>}
                 </div>
                 {selected && (
                     <ResizablePane sizeKey="issues-detail" className="issues-detail">
@@ -563,35 +572,51 @@ export function IssuesPage(): ReactElement {
                                 // Les sous-issues d'autres dépôts se lancent à la main, dans leur dépôt.
                                 const openSubs = issue.subIssues.filter((sub) => sub.state === 'OPEN' && !sub.otherRepo).map((sub) => sub.number);
                                 const elsewhere = issue.subIssues.filter((sub) => sub.state === 'OPEN' && sub.otherRepo).length;
-                                const what = `la branche de l'issue #${issue.number}`;
+                                const what = `the branch of issue #${issue.number}`;
                                 const hasBranch = Boolean(worktree?.branch) || issue.linkedBranches.length > 0 || issue.pullRequests.some((pr) => pr.state === 'OPEN') || run !== undefined;
+                                // Lancement en cours en arrière-plan (seul, ou dans un lot) : on ne le relance pas.
+                                const launching = busyIn(operations, [implementKey(selected.repoId, issue.number)]);
+                                const subsLaunching = openSubs.length > 0 && busyIn(operations, openSubs.map((n) => implementKey(selected.repoId, n)));
                                 return (
                                     <>
-                                        <WaitingBlock item={waitingItem(selected.repoId, issue.number)} busy={busy} onStart={() => void startWaiting(selected.repoId, issue.number)} />
-                                        <button className="primary" disabled={busy} onClick={() => void implement(selected.repoId, issue.number)} title={`${run ? "Revenir à l'onglet d'implémentation" : 'Branche liée, worktree, et session Claude qui implémente'} (Entrée depuis la liste, puis Entrée)`}>
-                                            {run ? 'Rouvrir l\'implémentation' : 'Implémenter'}
+                                        <WaitingBlock item={waitingItem(selected.repoId, issue.number)} busy={busy || launching} onStart={() => void startWaiting(selected.repoId, issue.number)} />
+                                        <button
+                                            className="primary"
+                                            disabled={busy || launching}
+                                            onClick={() => void implement(selected.repoId, issue.number)}
+                                            title={launching ? 'Being started: follow it in the bottom left' : `${run ? 'Go back to the implementation tab' : 'Linked branch, worktree, and a Claude session that implements it'} (Enter from the list, then Enter)`}
+                                        >
+                                            {launching ? (
+                                                <>
+                                                    <span className="spinner small" /> Starting…
+                                                </>
+                                            ) : run ? (
+                                                'Reopen the implementation'
+                                            ) : (
+                                                'Implement'
+                                            )}
                                         </button>
                                         {!run && (
-                                            <label className="muted check" title="Claude propose un plan avant de modifier le code">
-                                                <input type="checkbox" checked={planMode} onChange={(e) => setPlanMode(e.target.checked)} /> plan d'abord
+                                            <label className="muted check" title="Claude proposes a plan before changing the code">
+                                                <input type="checkbox" checked={planMode} onChange={(e) => setPlanMode(e.target.checked)} /> plan first
                                             </label>
                                         )}
-                                        <button disabled={busy} onClick={() => void chat(selected.repoId, issue.number)} title="Un chat dans le checkout principal, avec l'issue en brouillon de prompt">
+                                        <button disabled={busy} onClick={() => void chat(selected.repoId, issue.number)} title="A chat in the main checkout, with the issue as a prompt draft">
                                             Chat
                                         </button>
-                                        <button disabled={busy} onClick={() => openNewIntent({ intent: 'investigation', repoId: selected.repoId, issueNumber: issue.number })} title="Investiguer un problème lié à l'issue (prod ou prelive), en lecture seule, dans son worktree s'il existe ; le rapport est publié sur l'issue">
-                                            Investiguer
+                                        <button disabled={busy} onClick={() => openNewIntent({ intent: 'investigation', repoId: selected.repoId, issueNumber: issue.number })} title="Investigate a problem related to the issue (prod or prelive), read-only, in its worktree if there is one; the report is posted on the issue">
+                                            Investigate
                                         </button>
                                         {openSubs.length > 0 && (
                                             <button
-                                                disabled={busy}
+                                                disabled={busy || subsLaunching}
                                                 onClick={() => {
                                                     setIssues({ checked: { repoId: selected.repoId, numbers: openSubs } });
                                                     setBatchOpen(true);
                                                 }}
-                                                title={`Coche les sous-issues ouvertes et ouvre le lancement en lot (dépendances, PR empilées)${elsewhere ? `. ${elsewhere} autre${elsewhere > 1 ? 's sont' : ' est'} dans d'autres dépôts : à lancer à la main, depuis leur dépôt` : ''}`}
+                                                title={`Checks the open sub-issues and opens the batch launch (dependencies, stacked PRs)${elsewhere ? `. ${elsewhere} other${elsewhere !== 1 ? 's are' : ' is'} in other repositories: start them by hand, from their repository` : ''}`}
                                             >
-                                                Implémenter les sous-issues ({openSubs.length})…
+                                                {subsLaunching ? 'Sub-issues being started…' : `Implement sub-issues (${openSubs.length})…`}
                                             </button>
                                         )}
                                         <span className="spacer" />
@@ -609,7 +634,7 @@ export function IssuesPage(): ReactElement {
                                                 <BrunoButton repoId={selected.repoId} path={worktree.path} />
                                             </OpenMenu>
                                         ) : (
-                                            <NoWorktreeMenu hint="« Implémenter » le crée" />
+                                            <NoWorktreeMenu hint="“Implement” creates it" />
                                         )}
                                     </>
                                 );

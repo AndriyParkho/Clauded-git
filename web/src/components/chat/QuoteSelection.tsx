@@ -59,7 +59,7 @@ interface Props {
  * un champ de réponse. Entrée (ou « + ») ajoute la citation, avec ce qui est tapé, à la pile au-dessus
  * de la saisie ; elle part avec le prochain message, et le focus revient dans la saisie pour l'écrire.
  */
-export function QuoteSelection({ runId, source, placeholder = 'Répondre à Claude', className, children }: Props): ReactElement {
+export function QuoteSelection({ runId, source, placeholder = 'Reply to Claude', className, children }: Props): ReactElement {
     const addQuote = useStore((s) => s.addQuote);
     const container = useRef<HTMLDivElement>(null);
     const popover = useRef<HTMLDivElement>(null);
@@ -148,7 +148,7 @@ export function QuoteSelection({ runId, source, placeholder = 'Répondre à Clau
                                 if (e.key === 'Escape') close();
                             }}
                         />
-                        <button className="quote-keep" onClick={keep} title="Ajouter la citation (et ce que tu as tapé) au-dessus de la saisie, pour l'envoyer avec ton prochain message (Entrée)">
+                        <button className="quote-keep" onClick={keep} title="Add the quote (and what you typed) above the input, to send it with your next message (Enter)">
                             +
                         </button>
                     </div>
@@ -166,7 +166,7 @@ export function withQuotes(quotes: Quote[], text: string): string {
             .split('\n')
             .map((line) => `> ${line}`)
             .join('\n');
-        const head = q.source ? `Sur ce passage de \`${q.source}\` :\n` : '';
+        const head = q.source ? `On this passage of \`${q.source}\`:\n` : '';
         return `${head}${quoted}${q.comment ? `\n\n${q.comment}` : ''}`;
     });
     return [...blocks, text].filter(Boolean).join('\n\n---\n\n');
@@ -187,14 +187,14 @@ export function QuoteStack({ runId }: { runId: number }): ReactElement | null {
                         {q.text.length > 220 ? `${q.text.slice(0, 220)}…` : q.text}
                     </div>
                     {q.comment && <div className="quote-note">{q.comment}</div>}
-                    <button className="link quote-remove" onClick={() => removeQuote(runId, q.id)} title="Retirer">
+                    <button className="link quote-remove" onClick={() => removeQuote(runId, q.id)} title="Remove">
                         ×
                     </button>
                 </div>
             ))}
             {quotes.length > 1 && (
                 <button className="link small-link" onClick={() => clearQuotes(runId)}>
-                    tout retirer
+                    remove all
                 </button>
             )}
         </div>

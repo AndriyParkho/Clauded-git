@@ -26,11 +26,11 @@ export async function jobOutputForPrompt(job: JobInfo): Promise<string> {
     await writeFile(file, job.output);
     const lines = job.output.trimEnd().split('\n').length;
     return [
-        `Fin de la sortie (${Math.min(lines, TAIL_LINES)} dernières lignes sur ${lines}) :`,
+        `End of the output (last ${Math.min(lines, TAIL_LINES)} of ${lines} lines):`,
         '```',
         tail(job.output),
         '```',
-        lines > TAIL_LINES ? `Sortie complète : \`${file}\`. Si la fin ne suffit pas, cherches-y avec Grep ou lis la partie utile avec Read (offset, limit), pas le fichier entier.` : '',
+        lines > TAIL_LINES ? `Full output: \`${file}\`. If the end is not enough, search it with Grep or read the relevant part with Read (offset, limit), not the whole file.` : '',
     ]
         .filter(Boolean)
         .join('\n');

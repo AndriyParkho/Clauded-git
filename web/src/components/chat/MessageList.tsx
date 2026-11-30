@@ -50,10 +50,10 @@ function UserBubble({ text, images }: { text: string; images?: ImageAttachment[]
     const long = text.length > USER_PREVIEW_CHARS || lines.length > USER_PREVIEW_LINES;
     const preview = long ? `${lines.slice(0, USER_PREVIEW_LINES).join('\n').slice(0, USER_PREVIEW_CHARS)}…` : text;
     return (
-        <div className={`msg user ${long ? 'collapsible' : ''}`} onClick={() => long && setOpen(!open)} title={long ? (open ? 'Replier' : 'Déplier') : undefined}>
+        <div className={`msg user ${long ? 'collapsible' : ''}`} onClick={() => long && setOpen(!open)} title={long ? (open ? 'Collapse' : 'Expand') : undefined}>
             {images && images.length > 0 && <ImageStrip images={images} />}
             {text && <pre className="user-text">{open ? text : preview}</pre>}
-            {long && <span className="user-toggle">{open ? 'replier' : 'voir tout'}</span>}
+            {long && <span className="user-toggle">{open ? 'collapse' : 'show all'}</span>}
         </div>
     );
 }
@@ -81,7 +81,7 @@ export const ItemView = memo(function ItemView({ item }: { item: Item }): ReactE
         case 'thinking':
             return (
                 <details className="thinking">
-                    <summary>réflexion</summary>
+                    <summary>thinking</summary>
                     <pre>{item.text}</pre>
                 </details>
             );
@@ -90,26 +90,26 @@ export const ItemView = memo(function ItemView({ item }: { item: Item }): ReactE
         case 'init':
             return (
                 <div className="meta" title={item.mcp.join('\n')}>
-                    session · {item.model} · Claude Code {item.version} · {item.commands} commandes · {item.skills} skills
+                    session · {item.model} · Claude Code {item.version} · {item.commands} commands · {item.skills} skills
                 </div>
             );
         case 'task':
             return (
                 <div className={`meta task-line ${item.status === 'failed' ? 'error' : ''}`} title={item.summary || undefined}>
-                    {item.status === 'started' ? '↗ lancé en arrière-plan' : item.status === 'completed' ? '✓ terminé en arrière-plan' : item.status === 'failed' ? '✗ échec en arrière-plan' : '■ arrêté'} : {item.description}
+                    {item.status === 'started' ? '↗ started in background' : item.status === 'completed' ? '✓ finished in background' : item.status === 'failed' ? '✗ failed in background' : '■ stopped'}: {item.description}
                     {item.summary && item.status !== 'started' && <span className="muted"> · {item.summary.length > 160 ? `${item.summary.slice(0, 160)}…` : item.summary}</span>}
                 </div>
             );
         case 'compact':
             return (
                 <div className="meta">
-                    contexte compacté · {item.preTokens.toLocaleString('fr-FR')} → {item.postTokens?.toLocaleString('fr-FR') ?? '?'} tokens
+                    context compacted · {item.preTokens.toLocaleString('en-GB')} → {item.postTokens?.toLocaleString('en-GB') ?? '?'} tokens
                 </div>
             );
         case 'result':
             return (
                 <div className={`meta ${item.subtype === 'success' ? '' : 'error'}`}>
-                    {item.subtype === 'success' ? 'tour terminé' : item.subtype} · {(item.durationMs / 1000).toFixed(1)} s · {item.numTurns} tours · {item.costUsd.toFixed(3)} $
+                    {item.subtype === 'success' ? 'turn finished' : item.subtype} · {(item.durationMs / 1000).toFixed(1)} s · {item.numTurns} turn{item.numTurns !== 1 ? 's' : ''} · ${item.costUsd.toFixed(3)}
                     {item.errors.length > 0 && <pre>{item.errors.join('\n')}</pre>}
                 </div>
             );
@@ -144,7 +144,7 @@ export function MessageList({ view }: { view: RunView }): ReactElement {
     return (
         <div className="messages-wrap">
             <div className="messages" ref={container} onScroll={onScroll}>
-                {!view.loaded && items.length === 0 && <div className="muted pad">chargement de la session…</div>}
+                {!view.loaded && items.length === 0 && <div className="muted pad">loading session…</div>}
                 {items.map((item) => (
                     <ItemView key={item.key} item={item} />
                 ))}
@@ -153,10 +153,10 @@ export function MessageList({ view }: { view: RunView }): ReactElement {
                         <Markdown text={view.partial} />
                     </div>
                 )}
-                {view.partialTool && <div className="meta">appel de {view.partialTool}…</div>}
+                {view.partialTool && <div className="meta">calling {view.partialTool}…</div>}
             </div>
             {!atBottom && (
-                <button className="scroll-down" onClick={scrollToBottom} title="Aller en bas">
+                <button className="scroll-down" onClick={scrollToBottom} title="Scroll to bottom">
                     ↓
                 </button>
             )}

@@ -35,7 +35,7 @@ function QuestionsCard({ ask }: { ask: AskRequest }): ReactElement {
 
     return (
         <div className="ask">
-            <div className="ask-title">Claude te pose une question</div>
+            <div className="ask-title">Claude has a question for you</div>
             {questions.map((q) => (
                 <div key={q.question} className="ask-question">
                     {q.header && <div className="ask-header">{q.header}</div>}
@@ -48,12 +48,12 @@ function QuestionsCard({ ask }: { ask: AskRequest }): ReactElement {
                             </button>
                         ))}
                     </div>
-                    <input className="ask-other" placeholder="Autre réponse…" value={other[q.question] ?? ''} onChange={(e) => setOther({ ...other, [q.question]: e.target.value })} />
+                    <input className="ask-other" placeholder="Other answer…" value={other[q.question] ?? ''} onChange={(e) => setOther({ ...other, [q.question]: e.target.value })} />
                 </div>
             ))}
             <div className="ask-actions">
                 <button className="primary" disabled={!complete} onClick={submit}>
-                    Répondre
+                    Answer
                 </button>
             </div>
         </div>
@@ -65,17 +65,17 @@ function PlanCard({ ask }: { ask: AskRequest }): ReactElement {
     const plan = typeof ask.input.plan === 'string' ? ask.input.plan : JSON.stringify(ask.input, null, 2);
     return (
         <div className="ask">
-            <div className="ask-title">Plan proposé</div>
+            <div className="ask-title">Proposed plan</div>
             <div className="plan">
                 <Markdown text={plan} />
             </div>
-            <textarea className="ask-feedback" placeholder="Remarques si tu refuses (optionnel)" value={feedback} onChange={(e) => setFeedback(e.target.value)} />
+            <textarea className="ask-feedback" placeholder="Feedback if you reject it (optional)" value={feedback} onChange={(e) => setFeedback(e.target.value)} />
             <div className="ask-actions">
                 <button className="primary" onClick={() => send({ type: 'answer', runId: ask.runId, requestId: ask.id, allow: true })}>
-                    Valider et implémenter
+                    Approve and implement
                 </button>
-                <button onClick={() => send({ type: 'answer', runId: ask.runId, requestId: ask.id, allow: false, message: feedback || 'Plan refusé, propose autre chose.' })}>
-                    Refuser
+                <button onClick={() => send({ type: 'answer', runId: ask.runId, requestId: ask.id, allow: false, message: feedback || 'Plan rejected, propose something else.' })}>
+                    Reject
                 </button>
             </div>
         </div>
@@ -89,9 +89,9 @@ function GenericCard({ ask }: { ask: AskRequest }): ReactElement {
             <pre className="json">{JSON.stringify(ask.input, null, 2)}</pre>
             <div className="ask-actions">
                 <button className="primary" onClick={() => send({ type: 'answer', runId: ask.runId, requestId: ask.id, allow: true })}>
-                    Autoriser
+                    Allow
                 </button>
-                <button onClick={() => send({ type: 'answer', runId: ask.runId, requestId: ask.id, allow: false })}>Refuser</button>
+                <button onClick={() => send({ type: 'answer', runId: ask.runId, requestId: ask.id, allow: false })}>Deny</button>
             </div>
         </div>
     );

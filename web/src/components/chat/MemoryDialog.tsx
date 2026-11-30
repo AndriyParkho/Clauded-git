@@ -4,11 +4,12 @@ import { api } from '../../api';
 import { Modal } from '../Modal';
 import { formatTokens } from './ContextGauge';
 import type { MemoryFile, MemoryInfo } from '../../../../shared/protocol';
+import { ErrorBox, useRetry } from '../ErrorBox';
 
 const SCOPES: Array<{ scope: MemoryFile['scope']; label: string; hint: string }> = [
-    { scope: 'project', label: 'Projet', hint: 'CLAUDE.md du dossier de l\'onglet (partagé avec le dépôt) ; CLAUDE.local.md reste local' },
-    { scope: 'user', label: 'Compte', hint: '~/.claude/CLAUDE.md, pour tous les projets' },
-    { scope: 'auto', label: 'Mémoire automatique', hint: 'Ce que Claude retient de lui-même pour ce projet : MEMORY.md est l\'index chargé, les autres fichiers sont lus à la demande' },
+    { scope: 'project', label: 'Project', hint: 'CLAUDE.md in the tab folder (shared with the repo); CLAUDE.local.md stays local' },
+    { scope: 'user', label: 'Account', hint: '~/.claude/CLAUDE.md, for all projects' },
+    { scope: 'auto', label: 'Auto memory', hint: 'What Claude remembers on its own for this project: MEMORY.md is the loaded index, the other files are read on demand' },
 ];
 
 const home = (path: string): string => path.replace(/^\/Users\/[^/]+/, '~');
@@ -25,9 +26,12 @@ export function MemoryDialog({ runId, onClose }: { runId: number; onClose: () =>
     const [info, setInfo] = useState<MemoryInfo | undefined>();
     const [error, setError] = useState<string | undefined>();
 
+    const [attempt, retry] = useRetry();
+
     useEffect(() => {
+        setError(undefined);
         api.memory(runId).then(setInfo, (e: unknown) => setError(String(e)));
-    }, [runId]);
+    }, [runId, attempt]);
 
     const open = (path: string): void => {
         setError(undefined);
@@ -40,15 +44,15 @@ export function MemoryDialog({ runId, onClose }: { runId: number; onClose: () =>
     return (
         <Modal className="memory-modal" onClose={onClose}>
             <div className="mcp-head">
-                <strong>Mémoire</strong>
-                <span className="muted">fichiers d'instructions de cet onglet</span>
+                <strong>Memory</strong>
+                <span className="muted">instruction files for this tab</span>
                 <span className="spacer" />
-                <button className="small" onClick={onClose} title="Fermer">
+                <button className="small" onClick={onClose} title="Close">
                     ×
                 </button>
             </div>
-            {error && <div className="error">{error}</div>}
-            {!info && !error && <div className="muted pad">chargement…</div>}
+            {error && <ErrorBox error={error} onRetry={retry} className="" />}
+            {!info && !error && <div className="muted pad">loading…</div>}
             {info &&
                 SCOPES.map(({ scope, label, hint }) => {
                     const files = info.files.filter((f) => f.scope === scope);
@@ -63,17 +67,17 @@ export function MemoryDialog({ runId, onClose }: { runId: number; onClose: () =>
                                     <span className="mono memory-path" title={file.path}>
                                         {shortPath(file)}
                                     </span>
-                                    <span className="muted memory-state">{file.tokens !== undefined ? `chargé · ${formatTokens(file.tokens)} tokens` : file.exists ? 'non chargé' : 'absent'}</span>
+                                    <span className="muted memory-state">{file.tokens !== undefined ? `loaded · ${formatTokens(file.tokens)} tokens` : file.exists ? 'not loaded' : 'missing'}</span>
                                     <span className="spacer" />
-                                    <button className="small" onClick={() => open(file.path)} title={file.exists ? 'Ouvrir dans VS Code' : 'Créer le fichier et l\'ouvrir dans VS Code'}>
-                                        {file.exists ? 'Ouvrir' : 'Créer'}
+                                    <button className="small" onClick={() => open(file.path)} title={file.exists ? 'Open in VS Code' : 'Create the file and open it in VS Code'}>
+                                        {file.exists ? 'Open' : 'Create'}
                                     </button>
                                 </div>
                             ))}
                         </section>
                     );
                 })}
-            <div className="muted memory-note">Une modification compte à la prochaine session de l'onglet (Nouvelle conversation, ou réouverture). Pour que Claude retienne quelque chose, tu peux aussi le lui demander dans le chat.</div>
+            <div className="muted memory-note">Changes take effect in the tab's next session (New conversation, or reopening it). To make Claude remember something, you can also ask it in the chat.</div>
         </Modal>
     );
 }

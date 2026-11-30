@@ -5,6 +5,7 @@ import type {
     AskRequest,
     BatchItem,
     BrunoState,
+    HomeItem,
     ImageAttachment,
     IssueFilter,
     IssueState,
@@ -77,6 +78,23 @@ export const EMPTY_INPUT: ComposerInput = { text: '', images: [] };
 export type NoticeKind = 'error' | 'success' | 'info';
 
 /** Bouton d'un toast (« Voir la sortie », « Ouvrir »…) ; le toast se ferme après l'action. */
+/**
+ * Opération longue lancée par `withProgress`, suivie dans le dock en bas à gauche. `keys` : ce
+ * qu'elle occupe (`implement:<repo>:<issue>`…), pour griser les boutons qui la relanceraient.
+ */
+export interface Operation {
+    opId: string;
+    title: string;
+    keys: string[];
+    steps: ProgressStep[];
+    startedAt: number;
+    /** Terminée avec succès : reste affichée quelques secondes. */
+    done?: boolean;
+    error?: string;
+    retry?: () => void;
+    dismiss?: () => void;
+}
+
 export interface NoticeAction {
     label: string;
     run: () => void;
@@ -104,7 +122,7 @@ export interface NoticeOptions {
 /** Changement d'état d'un onglet reçu du serveur (jamais au chargement initial). */
 export type RunTransitionListener = (run: Run, previous: Run) => void;
 
-export type Page = 'chat' | 'issues' | 'pulls' | 'specs' | 'repos';
+export type Page = 'home' | 'chat' | 'issues' | 'pulls' | 'specs' | 'repos';
 export type Panel = 'issue' | 'diff' | 'jobs' | 'pr' | 'review' | 'info' | 'spec' | 'versions' | 'plan' | 'report';
 
 export interface PullsState {
@@ -149,10 +167,15 @@ interface State {
     reviews: Record<string, ReviewState>;
     /** Derniers états des jobs suivis hors d'un onglet (merge dans develop depuis une issue ou une PR), par id. */
     jobs: Record<string, JobInfo>;
-    /** Opération longue en cours (ouverture d'une PR, implémentation) : loader bloquant et ses étapes. */
-    progress: { opId: string; title: string; steps: ProgressStep[]; error?: string } | null;
+    /** Opérations longues en cours (ouverture d'une PR, implémentation…), en arrière-plan, et leurs étapes. */
+    operations: Operation[];
+    /** Opération dont le détail est déplié au-dessus du dock en bas à gauche. */
+    openOperation: string | null;
     /** Issues de lots en attente de leurs dépendances (ou en échec). */
     batch: BatchItem[];
+    /** Éléments de la page Accueil (`null` : pas encore chargés). */
+    home: HomeItem[] | null;
+    setHome(items: HomeItem[]): void;
     /** Commande Bruno et checkout actif, par dépôt (chargé à la demande). */
     bruno: Record<number, BrunoState>;
     /** Dernier job de nettoyage lancé, par dépôt. */
@@ -265,7 +288,7 @@ export const useStore = create<State>((set, get) => ({
     runs: [],
     views: {},
     activeRunId: null,
-    page: 'issues',
+    page: 'home',
     notices: [],
     drafts: {},
     panels: {},
@@ -273,8 +296,11 @@ export const useStore = create<State>((set, get) => ({
     pulls: { filter: 'review', repoId: null, byRepo: [], loading: false, selected: null },
     reviews: {},
     jobs: {},
-    progress: null,
+    operations: [],
+    openOperation: null,
     batch: [],
+    home: null,
+    setHome: (items) => set({ home: items }),
     bruno: {},
     cleanupJobs: {},
     specs: {},
@@ -317,7 +343,7 @@ export const useStore = create<State>((set, get) => ({
             delete views[runId];
             const runs = state.runs.filter((r) => r.id !== runId);
             const activeRunId = state.activeRunId === runId ? (runs.at(-1)?.id ?? null) : state.activeRunId;
-            return { runs, views, activeRunId, ...(activeRunId === null ? { page: 'issues' as Page } : {}) };
+            return { runs, views, activeRunId, ...(activeRunId === null && state.page === 'chat' ? { page: 'home' as Page } : {}) };
         }),
     setActive: (runId) => set({ activeRunId: runId, page: 'chat' }),
     setPage: (page) => set({ page }),
@@ -375,6 +401,9 @@ export const useStore = create<State>((set, get) => ({
                 break;
             case 'batch':
                 set({ batch: message.items });
+                break;
+            case 'home':
+                set({ home: message.items });
                 break;
             case 'spec':
                 set((s) => ({ specs: { ...s.specs, [message.spec.runId]: message.spec } }));
@@ -444,7 +473,7 @@ export const useStore = create<State>((set, get) => ({
                 break;
             }
             case 'progress':
-                set((s) => (s.progress?.opId === message.opId ? { progress: { ...s.progress, steps: message.steps } } : {}));
+                set((s) => (s.operations.some((o) => o.opId === message.opId) ? { operations: s.operations.map((o) => (o.opId === message.opId ? { ...o, steps: message.steps } : o)) } : {}));
                 break;
             case 'review':
                 state.setReview(message.review);

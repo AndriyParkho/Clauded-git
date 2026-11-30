@@ -2,6 +2,7 @@ import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DATA_DIR } from './config.js';
 import { defaultBranch, remoteBranchExists } from './git.js';
+import { listSkills } from './skills.js';
 import type { Repo } from '../shared/protocol.js';
 
 /**
@@ -26,8 +27,9 @@ export interface Profile {
     /** Skill de review des PR (`my-pr-review`), ou null. */
     reviewSkill: string | null;
     /**
-     * Skill que la session d'implémentation lance sur sa propre PR avant de rendre la main
-     * (`code-review:code-review`), ou null pour s'en passer.
+     * Auto-review de la session d'implémentation, ou null pour s'en passer. Avec des arguments
+     * (`core-review self`), la session relit son diff avant de committer ; un nom seul
+     * (`code-review:code-review`) reçoit le numéro de la PR, une fois celle-ci ouverte.
      */
     selfReviewSkill: string | null;
     /** Consignes ajoutées au prompt d'implémentation. */
@@ -45,6 +47,11 @@ export interface Profile {
     implementMcp: 'project' | 'none' | 'all';
     /** Modèle qui écrit le message du bouton « Commit & push » (`haiku`, `sonnet`). */
     commitModel: string;
+    /**
+     * Modèle de l'agent qui résout en arrière-plan les conflits d'un merge fait hors de tout onglet
+     * (dans develop, ou dans le worktree de passage) : `sonnet`, `opus`…
+     */
+    conflictModel: string;
 }
 
 const PROFILES_DIR = join(DATA_DIR, 'profiles');
@@ -52,6 +59,15 @@ const PROFILES_DIR = join(DATA_DIR, 'profiles');
 export function profilePath(repo: Repo): string {
     const name = `${repo.owner ?? 'local'}__${(repo.name ?? 'repo').replace(/[^\w.-]/g, '_')}.json`;
     return join(PROFILES_DIR, name);
+}
+
+/** Ancienne valeur par défaut de `selfReviewSkill`, enregistrée telle quelle dans les profils existants. */
+const LEGACY_SELF_REVIEW = 'code-review:code-review';
+
+/** Auto-review par défaut : `/core-review self` s'il est installé, sinon le plugin code-review. */
+async function defaultSelfReview(repo: Repo): Promise<string> {
+    const skills = await listSkills(repo.path).catch(() => []);
+    return skills.some((s) => s.name === 'core-review') ? 'core-review self' : LEGACY_SELF_REVIEW;
 }
 
 async function exists(path: string): Promise<boolean> {
@@ -99,11 +115,12 @@ async function guessProfile(repo: Repo): Promise<Profile> {
         copyFiles: [],
         commands,
         reviewSkill: null,
-        selfReviewSkill: 'code-review:code-review',
+        selfReviewSkill: await defaultSelfReview(repo),
         instructions: '',
         // Une collection Bruno dans le dépôt : la fonction `bru-use` du .zshrc la bascule.
         implementMcp: 'project',
         commitModel: 'haiku',
+        conflictModel: 'sonnet',
         bruno: (await stat(join(repo.path, 'bruno')).then((s) => s.isDirectory()).catch(() => false)) ? 'bru-use {path}' : null,
     };
 }
@@ -112,7 +129,10 @@ export async function loadProfile(repo: Repo): Promise<Profile> {
     const path = profilePath(repo);
     try {
         const stored = JSON.parse(await readFile(path, 'utf8')) as Partial<Profile>;
-        return { ...(await guessProfile(repo)), ...stored };
+        const guessed = await guessProfile(repo);
+        // Les profils créés avant `core-review` ont enregistré l'ancien défaut sans que personne l'ait choisi.
+        if (stored.selfReviewSkill === LEGACY_SELF_REVIEW) delete stored.selfReviewSkill;
+        return { ...guessed, ...stored };
     } catch {
         const profile = await guessProfile(repo);
         await saveProfile(repo, profile);

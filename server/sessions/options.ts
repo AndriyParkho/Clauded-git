@@ -15,7 +15,7 @@ export class PromptQueue implements AsyncIterable<SDKUserMessage> {
 
     /** Ajoute un prompt (texte et images jointes) et renvoie le message tel qu'il sera envoyé (avec son uuid). */
     push(text: string, images: ImageAttachment[] = []): SDKUserMessage {
-        if (this.closed) throw new Error('file de prompts fermée');
+        if (this.closed) throw new Error('prompt queue closed');
         const content: MessageParam['content'] =
             images.length === 0
                 ? text

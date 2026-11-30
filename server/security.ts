@@ -21,6 +21,6 @@ export function originAllowed(origin: string | undefined): boolean {
 export function guardOrigin(app: FastifyInstance): void {
     app.addHook('onRequest', async (request, reply) => {
         if (!(request.url.startsWith('/api/') || request.url.startsWith('/ws'))) return;
-        if (!originAllowed(request.headers.origin)) return reply.code(403).send({ error: 'origine refusée' });
+        if (!originAllowed(request.headers.origin)) return reply.code(403).send({ error: 'origin rejected' });
     });
 }

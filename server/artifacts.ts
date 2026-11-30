@@ -45,14 +45,14 @@ export const ARTIFACT_CSP = 'sandbox allow-scripts allow-popups allow-forms allo
 export function artifactInstructions(runId: number): string {
     const dir = artifactsDir(runId);
     return [
-        '# Pages à regarder (artifacts)',
+        '# Pages to look at (artifacts)',
         '',
-        "Tu tournes dans Clauded GIT, une app locale qui affiche cette conversation. L'outil Artifact de l'app Claude n'existe pas ici.",
-        `Quand on te demande un artifact, ou quand une page se lit mieux qu'une réponse en texte (rapport, tableau de bord, visualisation, schéma, maquette d'écran), écris un fichier HTML autonome dans \`${dir}/\` (crée le dossier s'il manque), avec un nom court et parlant (\`rapport-perf.html\`). L'app le montre au-dessus du chat et l'ouvre dans le navigateur.`,
-        "- Un seul fichier : CSS et JavaScript dedans. Des bibliothèques depuis un CDN (cdnjs, jsDelivr, unpkg) avec une version exacte si besoin. Les fichiers annexes (images, données) vont dans le même dossier, en chemins relatifs.",
-        "- La page s'ouvre dans un bac à sable : pas d'accès à l'API de l'app, ni de localStorage fiable. Mets les données dans la page.",
-        '- Pour la mettre à jour, réécris le même fichier.',
-        '- Termine en donnant le nom du fichier.',
+        "You are running inside Clauded GIT, a local app that displays this conversation. The Artifact tool from the Claude app does not exist here.",
+        `When you are asked for an artifact, or when a page reads better than a text answer (report, dashboard, visualization, diagram, screen mockup), write a self-contained HTML file in \`${dir}/\` (create the folder if it is missing), with a short, descriptive name (\`perf-report.html\`). The app shows it above the chat and opens it in the browser.`,
+        "- A single file: CSS and JavaScript inside it. Libraries from a CDN (cdnjs, jsDelivr, unpkg) pinned to an exact version if needed. Supporting files (images, data) go in the same folder, with relative paths.",
+        "- The page opens in a sandbox: no access to the app's API, and no reliable localStorage. Put the data in the page.",
+        '- To update it, rewrite the same file.',
+        '- Finish by giving the file name.',
     ].join('\n');
 }
 

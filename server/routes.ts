@@ -1,14 +1,18 @@
 import type { FastifyInstance } from 'fastify';
 import { basename, resolve } from 'node:path';
 import { cancelItem, forceStart, startBatch, type BatchRequest } from './batch.js';
-import { archiveRun, deleteDraft, deleteRepo, getRepo, getRun, insertDraft, insertRun, listBatchItems, listRepos, listRuns, listSpecRuns, saveReviewRow, updateDraft, updateRepo, updateRun } from './db.js';
+import { archiveRun, deleteDraft, deleteDrafts, deleteRepo, moveDrafts, getRepo, getRun, insertDraft, insertRun, listBatchItems, listRepos, listRuns, listSpecRuns, saveReviewRow, updateDraft, updateRepo, updateRun } from './db.js';
 import { ARTIFACT_CSP, listArtifacts, readArtifact } from './artifacts.js';
 import { runLinks } from './links.js';
 import { brunoState, switchBruno } from './bruno.js';
 import { listCleanup, startCleanup } from './cleanup.js';
+import { worktreeStats } from './worktreeStats.js';
+import { lastEnglishReview, reviewEnglish } from './english.js';
 import { commitAndPush } from './commit.js';
 import { jobOutputForPrompt } from './joblog.js';
-import { analyzeDependencies } from './dependencies.js';
+import { createNote, deleteItem, listHomeItems, onRunArchived, openItem, patchItem, reclassify } from './home.js';
+import { ISSUES_TTL_MS, issuesCache, pullsCache } from './listCache.js';
+import { savedAnalysis, saveEdits } from './dependencies.js';
 import { diffAgainstBase } from './git.js';
 import { listIssues, pullRequestForBranch } from './github.js';
 import { chatBranch, existingBranchForIssue, issueBranch, issueDetail, startBranchChat, mergeBaseInto, mergeIntegration, pullBranch, resumeIssueSession, runInstall, runMergeSource, runProfileCommand, runBase, runProjects, runShell, runWorktreeInfo, startImplement, startIssueChat, startMergeResolution } from './implement.js';
@@ -22,10 +26,12 @@ import { addRepo, isDirectory, repoSessions, scanRepos } from './repos.js';
 import { importReviewFile, publishReview, reviewState } from './review.js';
 import { sessions } from './sessions/manager.js';
 import { listSkills } from './skills.js';
+import { addFalsePositive, falsePositivesInfo, openFalsePositives, suggestFalsePositive } from './falsePositives.js';
 import { createPlanIssues, generatePlan, getPlan, importPlanFile, readSpec, specVersionContent, specWatcher, startSpec, updatePlan, type NewSpec } from './spec.js';
 import { broadcast } from './ws.js';
 import { memoryInfo, openMemoryFile } from './memory.js';
-import type { IssueFilter, IssueState, OpenApp, PullFilter, Repo, RepoIssues, RepoPulls, ReviewDraft, ReviewEvent, ReviewState, RunType, SpecIssue } from '../shared/protocol.js';
+import { implementationToPr, startImplementHere } from './transform.js';
+import type { BatchEdits, HomeItemPatch, IssueFilter, IssueState, NewHomeNote, OpenApp, PullFilter, Repo, RepoIssues, RepoPulls, ReviewDraft, ReviewEvent, ReviewState, RunType, SpecIssue } from '../shared/protocol.js';
 
 interface CreateRunBody {
     repoId?: number;
@@ -35,9 +41,6 @@ interface CreateRunBody {
     sessionId?: string;
 }
 
-const ISSUES_TTL_MS = 60_000;
-const issuesCache = new Map<string, RepoIssues>();
-const pullsCache = new Map<string, RepoPulls>();
 
 function expand(path: string): string {
     return path.startsWith('~') ? path.replace('~', process.env.HOME ?? '') : path;
@@ -46,7 +49,7 @@ function expand(path: string): string {
 export async function registerRoutes(app: FastifyInstance): Promise<void> {
     const repoOr404 = (id: string, reply: { code: (c: number) => { send: (b: unknown) => unknown } }): Repo | undefined => {
         const repo = getRepo(Number(id));
-        if (!repo) reply.code(404).send({ error: 'dépôt introuvable' });
+        if (!repo) reply.code(404).send({ error: 'repository not found' });
         return repo;
     };
 
@@ -58,19 +61,19 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
 
     app.post<{ Body: { path: string } }>('/api/repos', async (request, reply) => {
         const path = request.body?.path?.trim();
-        if (!path) return reply.code(400).send({ error: 'chemin manquant' });
+        if (!path) return reply.code(400).send({ error: 'missing path' });
         const expanded = expand(path);
-        if (!(await isDirectory(expanded))) return reply.code(400).send({ error: `dossier introuvable : ${expanded}` });
+        if (!(await isDirectory(expanded))) return reply.code(400).send({ error: `folder not found: ${expanded}` });
         const result = await addRepo(expanded);
-        if (result.status === 'not-a-repo') return reply.code(400).send({ error: `pas un dépôt git : ${expanded}` });
+        if (result.status === 'not-a-repo') return reply.code(400).send({ error: `not a git repository: ${expanded}` });
         return result;
     });
 
     app.post<{ Body: { root: string } }>('/api/repos/scan', async (request, reply) => {
         const root = request.body?.root?.trim();
-        if (!root) return reply.code(400).send({ error: 'dossier manquant' });
+        if (!root) return reply.code(400).send({ error: 'missing folder' });
         const expanded = expand(root);
-        if (!(await isDirectory(expanded))) return reply.code(400).send({ error: `dossier introuvable : ${expanded}` });
+        if (!(await isDirectory(expanded))) return reply.code(400).send({ error: `folder not found: ${expanded}` });
         const found = await scanRepos(expanded);
         const added: Repo[] = [];
         const existing: Repo[] = [];
@@ -84,7 +87,7 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
 
     app.patch<{ Params: { id: string }; Body: { enabled?: boolean } }>('/api/repos/:id', async (request, reply) => {
         const repo = updateRepo(Number(request.params.id), { ...(request.body?.enabled !== undefined ? { enabled: request.body.enabled } : {}) });
-        if (!repo) return reply.code(404).send({ error: 'dépôt introuvable' });
+        if (!repo) return reply.code(404).send({ error: 'repository not found' });
         return repo;
     });
 
@@ -122,7 +125,7 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
         const filter = request.query.filter ?? 'assigned';
         const state = request.query.state ?? 'open';
         const more = Boolean(request.query.more);
-        if (more && !request.query.repoId) return reply.code(400).send({ error: 'repoId requis pour charger la suite' });
+        if (more && !request.query.repoId) return reply.code(400).send({ error: 'repoId required to load more' });
         const repos = request.query.repoId ? [getRepo(Number(request.query.repoId))].filter((r): r is Repo => Boolean(r)) : listRepos().filter((r) => r.enabled && r.host === 'github.com');
         const results: RepoIssues[] = [];
         await Promise.all(
@@ -162,12 +165,12 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
     app.post<{ Params: { id: string; number: string }; Body: { sessionId: string } }>('/api/repos/:id/issues/:number/resume', async (request, reply) => {
         const repo = repoOr404(request.params.id, reply);
         if (!repo) return;
-        if (!request.body?.sessionId) return reply.code(400).send({ error: 'sessionId manquant' });
+        if (!request.body?.sessionId) return reply.code(400).send({ error: 'missing sessionId' });
         return resumeIssueSession(repo, Number(request.params.number), request.body.sessionId);
     });
 
     app.post<{ Body: { path: string; app: OpenApp } }>('/api/open-in', async (request, reply) => {
-        if (!request.body?.path) return reply.code(400).send({ error: 'chemin manquant' });
+        if (!request.body?.path) return reply.code(400).send({ error: 'missing path' });
         try {
             await openIn(request.body.path, request.body.app ?? 'vscode');
         } catch (error) {
@@ -186,8 +189,8 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
         const repo = repoOr404(request.params.id, reply);
         if (!repo) return;
         const body = request.body;
-        if (body?.intent !== 'investigation' && body?.intent !== 'question') return reply.code(400).send({ error: 'intention inconnue' });
-        if (body.env !== undefined && body.env !== 'prod' && body.env !== 'prelive') return reply.code(400).send({ error: 'environnement inconnu' });
+        if (body?.intent !== 'investigation' && body?.intent !== 'question') return reply.code(400).send({ error: 'unknown intent' });
+        if (body.env !== undefined && body.env !== 'prod' && body.env !== 'prelive') return reply.code(400).send({ error: 'unknown environment' });
         return startIntentChat(repo, body);
     });
 
@@ -208,12 +211,22 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
     });
 
     // Plusieurs issues : dépendances, puis lancement en lot (attente et stacked PR pour les dépendantes).
-    app.post<{ Params: { id: string }; Body: { issues: number[]; claude?: boolean } }>('/api/repos/:id/issues/dependencies', async (request, reply) => {
+    app.post<{ Params: { id: string }; Body: { issues: number[]; claude?: boolean; refresh?: boolean } }>('/api/repos/:id/issues/dependencies', async (request, reply) => {
         const repo = repoOr404(request.params.id, reply);
         if (!repo) return;
         const issues = (request.body?.issues ?? []).map(Number).filter((n) => Number.isInteger(n) && n > 0);
-        if (issues.length === 0) return reply.code(400).send({ error: 'aucune issue' });
-        return analyzeDependencies(repo, issues, { claude: Boolean(request.body.claude) });
+        if (issues.length === 0) return reply.code(400).send({ error: 'no issues' });
+        return savedAnalysis(repo, issues, { claude: Boolean(request.body.claude), refresh: Boolean(request.body.refresh) });
+    });
+
+    app.put<{ Params: { id: string }; Body: { issues: number[]; edits: BatchEdits } }>('/api/repos/:id/issues/dependencies/edits', async (request, reply) => {
+        const repo = repoOr404(request.params.id, reply);
+        if (!repo) return;
+        const issues = (request.body?.issues ?? []).map(Number).filter((n) => Number.isInteger(n) && n > 0);
+        const edits = request.body?.edits;
+        if (issues.length === 0 || !edits) return reply.code(400).send({ error: 'no issues or edits' });
+        saveEdits(repo, issues, { manual: edits.manual ?? [], removed: edits.removed ?? [], resume: edits.resume ?? [] });
+        return { ok: true };
     });
 
     app.post<{ Params: { id: string }; Body: BatchRequest }>('/api/repos/:id/issues/batch', async (request, reply) => {
@@ -227,6 +240,9 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
     });
 
     app.get('/api/batch', async () => listBatchItems());
+
+    // Worktrees de tous les dépôts (nombre, place), en bas du rail.
+    app.get<{ Querystring: { fresh?: string } }>('/api/worktrees', async (request) => worktreeStats(request.query.fresh === '1'));
 
     // Nettoyage des worktrees et branches qui ne servent plus.
     app.get<{ Params: { id: string } }>('/api/repos/:id/cleanup', async (request, reply) => {
@@ -281,7 +297,7 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
 
     app.get<{ Params: { runId: string; '*': string } }>('/artifacts/:runId/*', async (request, reply) => {
         const file = await readArtifact(Number(request.params.runId), request.params['*'] ?? '');
-        if (!file) return reply.code(404).type('text/plain; charset=utf-8').send('page introuvable');
+        if (!file) return reply.code(404).type('text/plain; charset=utf-8').send('page not found');
         return reply.header('content-security-policy', ARTIFACT_CSP).header('cache-control', 'no-store').type(file.type).send(file.body);
     });
 
@@ -362,17 +378,25 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
 
     app.get('/api/runs', async () => listRuns());
 
+    // English coach: the message typed in the composer is checked (and fixed or translated) before it is sent.
+    app.post<{ Params: { id: string }; Body: { text?: string } }>('/api/runs/:id/english', async (request, reply) => {
+        const run = getRun(Number(request.params.id));
+        if (!run) return reply.code(404).send({ error: 'tab not found' });
+        return reviewEnglish(run.id, request.body?.text ?? '');
+    });
+    app.get<{ Params: { id: string } }>('/api/runs/:id/english', async (request) => lastEnglishReview(Number(request.params.id)) ?? null);
+
     app.post<{ Body: CreateRunBody }>('/api/runs', async (request, reply) => {
         const body = request.body ?? {};
         const repo = body.repoId !== undefined ? getRepo(body.repoId) : undefined;
-        if (body.repoId !== undefined && !repo) return reply.code(404).send({ error: 'dépôt introuvable' });
+        if (body.repoId !== undefined && !repo) return reply.code(404).send({ error: 'repository not found' });
         const cwd = resolve(expand(body.cwd ?? repo?.path ?? process.cwd()));
-        if (!(await isDirectory(cwd))) return reply.code(400).send({ error: `dossier introuvable : ${cwd}` });
+        if (!(await isDirectory(cwd))) return reply.code(400).send({ error: `folder not found: ${cwd}` });
         const run = insertRun({
             repoId: repo?.id ?? null,
             type: body.type ?? 'chat',
             cwd,
-            title: body.title ?? (body.sessionId ? 'Session reprise' : `Chat · ${repo?.name ?? basename(cwd)}`),
+            title: body.title ?? (body.sessionId ? 'Resumed session' : `Chat · ${repo?.name ?? basename(cwd)}`),
             sessionId: body.sessionId ?? null,
         });
         await sessions.open(run.id);
@@ -383,7 +407,7 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
     app.get<{ Params: { id: string } }>('/api/runs/:id/report', async (request) => readReport(Number(request.params.id)));
     app.get<{ Params: { id: string } }>('/api/runs/:id/memory', async (request) => memoryInfo(Number(request.params.id)));
     app.post<{ Params: { id: string }; Body: { path: string } }>('/api/runs/:id/memory/open', async (request, reply) => {
-        if (!request.body?.path) return reply.code(400).send({ error: 'chemin manquant' });
+        if (!request.body?.path) return reply.code(400).send({ error: 'missing path' });
         try {
             await openMemoryFile(Number(request.params.id), request.body.path);
         } catch (error) {
@@ -402,22 +426,34 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
 
     app.post<{ Params: { id: string }; Body: { opId?: string } }>('/api/runs/:id/report/fix', async (request) => startFix(Number(request.params.id), request.body?.opId));
 
+    // Transformations : un chat devient l'implémentation de son issue, une implémentation l'onglet de sa PR.
+    app.post<{ Params: { id: string }; Body: { compact?: boolean; opId?: string } }>('/api/runs/:id/implement-here', async (request) =>
+        startImplementHere(Number(request.params.id), { compact: Boolean(request.body?.compact) }, request.body?.opId),
+    );
+    app.post<{ Params: { id: string } }>('/api/runs/:id/to-pr', async (request, reply) => {
+        try {
+            return await implementationToPr(Number(request.params.id));
+        } catch (error) {
+            return reply.code(400).send({ error: error instanceof Error ? error.message : String(error) });
+        }
+    });
+
     app.post<{ Params: { id: string } }>('/api/runs/:id/open', async (request, reply) => {
         const run = getRun(Number(request.params.id));
-        if (!run) return reply.code(404).send({ error: 'onglet introuvable' });
+        if (!run) return reply.code(404).send({ error: 'tab not found' });
         return sessions.open(run.id);
     });
 
     app.post<{ Params: { id: string } }>('/api/runs/:id/close', async (request, reply) => {
         const run = getRun(Number(request.params.id));
-        if (!run) return reply.code(404).send({ error: 'onglet introuvable' });
+        if (!run) return reply.code(404).send({ error: 'tab not found' });
         sessions.close(run.id);
         return getRun(run.id);
     });
 
     app.patch<{ Params: { id: string }; Body: { title?: string } }>('/api/runs/:id', async (request, reply) => {
         const run = updateRun(Number(request.params.id), { ...(request.body?.title ? { title: request.body.title } : {}) });
-        if (!run) return reply.code(404).send({ error: 'onglet introuvable' });
+        if (!run) return reply.code(404).send({ error: 'tab not found' });
         sessions.notifyRun(run.id); // le nouveau titre arrive dans tous les navigateurs ouverts
         return run;
     });
@@ -428,7 +464,57 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
         sessions.close(id);
         archiveRun(id);
         sessions.notifyRun(id); // l'UI retire les onglets archivés
+        onRunArchived(id); // commencé et pas fait : il revient dans « À faire » de l'accueil
         return { ok: true };
+    });
+
+    // ---------------------------------------------------------------------------------------
+    // Page Accueil
+    // ---------------------------------------------------------------------------------------
+
+    app.get('/api/home', async () => listHomeItems());
+
+    app.post<{ Body: NewHomeNote }>('/api/home/notes', async (request, reply) => {
+        try {
+            return createNote(request.body ?? { text: '', repoIds: [] });
+        } catch (error) {
+            return fail(reply, error);
+        }
+    });
+
+    app.patch<{ Params: { key: string }; Body: HomeItemPatch }>('/api/home/items/:key', async (request, reply) => {
+        try {
+            patchItem(request.params.key, request.body ?? {});
+            return { ok: true };
+        } catch (error) {
+            return fail(reply, error, 404);
+        }
+    });
+
+    app.delete<{ Params: { key: string } }>('/api/home/items/:key', async (request, reply) => {
+        try {
+            deleteItem(request.params.key);
+            return { ok: true };
+        } catch (error) {
+            return fail(reply, error);
+        }
+    });
+
+    app.post<{ Params: { key: string } }>('/api/home/items/:key/classify', async (request, reply) => {
+        try {
+            reclassify(request.params.key);
+            return { ok: true };
+        } catch (error) {
+            return fail(reply, error, 404);
+        }
+    });
+
+    app.post<{ Params: { key: string }; Body: { repoId?: number; opId?: string } }>('/api/home/items/:key/open', async (request, reply) => {
+        try {
+            return await openItem(request.params.key, request.body?.repoId, request.body?.opId);
+        } catch (error) {
+            return fail(reply, error);
+        }
     });
 
     // ---------------------------------------------------------------------------------------
@@ -438,11 +524,11 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
     const runAndRepo = (id: string, reply: { code: (c: number) => { send: (b: unknown) => unknown } }): { run: ReturnType<typeof getRun>; repo: Repo | undefined } => {
         const run = getRun(Number(id));
         if (!run) {
-            reply.code(404).send({ error: 'onglet introuvable' });
+            reply.code(404).send({ error: 'tab not found' });
             return { run: undefined, repo: undefined };
         }
         const repo = run.repoId !== null ? getRepo(run.repoId) : undefined;
-        if (!repo) reply.code(400).send({ error: 'onglet sans dépôt' });
+        if (!repo) reply.code(400).send({ error: 'tab has no repository' });
         return { run, repo };
     };
 
@@ -489,7 +575,7 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
         } catch (error) {
             const message = error instanceof Error ? error.message : String(error);
             const protectedBranch = /^protected:(.+)$/.exec(message)?.[1];
-            if (protectedBranch) return reply.code(409).send({ error: `La branche courante est ${protectedBranch} (base ou intégration).`, protected: protectedBranch });
+            if (protectedBranch) return reply.code(409).send({ error: `The current branch is ${protectedBranch} (base or integration).`, protected: protectedBranch });
             return reply.code(400).send({ error: message });
         }
     });
@@ -497,7 +583,7 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
     /** Nouvelle conversation dans l'onglet (comme `/clear`). */
     app.post<{ Params: { id: string } }>('/api/runs/:id/reset', async (request, reply) => {
         const run = getRun(Number(request.params.id));
-        if (!run) return reply.code(404).send({ error: 'onglet introuvable' });
+        if (!run) return reply.code(404).send({ error: 'tab not found' });
         try {
             return await sessions.reset(run.id);
         } catch (error) {
@@ -508,19 +594,19 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
     /** Sortie d'une commande envoyée au chat de son onglet : la fin, et le chemin du log complet. */
     app.post<{ Params: { id: string } }>('/api/jobs/:id/send', async (request, reply) => {
         const job = jobs.get(request.params.id);
-        if (!job) return reply.code(404).send({ error: 'commande introuvable (le serveur a redémarré depuis ?)' });
-        if (job.runId <= 0) return reply.code(400).send({ error: 'commande lancée hors onglet' });
-        const where = job.dir ? ` (dans \`${job.dir}\`)` : '';
+        if (!job) return reply.code(404).send({ error: 'command not found (has the server restarted since?)' });
+        if (job.runId <= 0) return reply.code(400).send({ error: 'command was not run from a tab' });
+        const where = job.dir ? ` (in \`${job.dir}\`)` : '';
         const intro =
             job.status === 'failed'
-                ? `La commande « ${job.name} »${where} lancée par l'app a échoué (code ${job.code}). Analyse la sortie, corrige, et relance ce qu'il faut.`
-                : `Sortie de la commande « ${job.name} »${where} lancée par l'app.`;
+                ? `The command "${job.name}"${where} run by the app failed (code ${job.code}). Analyse the output, fix, and rerun what is needed.`
+                : `Output of the command "${job.name}"${where} run by the app.`;
         await sessions.prompt(job.runId, `${intro}\n\n${await jobOutputForPrompt(job)}`);
         return { ok: true };
     });
 
     app.post<{ Params: { id: string } }>('/api/jobs/:id/stop', async (request, reply) => {
-        if (!jobs.stop(request.params.id)) return reply.code(409).send({ error: 'cette commande ne tourne plus' });
+        if (!jobs.stop(request.params.id)) return reply.code(409).send({ error: 'this command is no longer running' });
         return { ok: true };
     });
 
@@ -532,15 +618,15 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
     /** Merge de master dans la branche d'une issue ou d'une PR, hors onglet (pages Issues et PR). */
     app.post<{ Params: { id: string }; Body: { issueNumber?: number; prNumber?: number } }>('/api/repos/:id/merge-base', async (request, reply) => {
         const repo = getRepo(Number(request.params.id));
-        if (!repo) return reply.code(404).send({ error: 'dépôt introuvable' });
+        if (!repo) return reply.code(404).send({ error: 'repository not found' });
         const { issueNumber, prNumber } = request.body;
         if (prNumber !== undefined) {
             const pull = await getPull(repo, prNumber);
-            if (pull.isCrossRepository) return reply.code(400).send({ error: `la PR #${prNumber} vient d'un fork : sa branche n'est pas sur origin` });
+            if (pull.isCrossRepository) return reply.code(400).send({ error: `PR #${prNumber} comes from a fork: its branch is not on origin` });
             return mergeBaseInto(repo, { branch: pull.headRefName, issueNumber: null, prNumber }, pull.baseRefName, 0);
         }
         if (issueNumber !== undefined) return mergeBaseInto(repo, { branch: await issueBranch(repo, issueNumber), issueNumber, prNumber: null }, (await loadProfile(repo)).baseBranch, 0);
-        return reply.code(400).send({ error: 'issueNumber ou prNumber requis' });
+        return reply.code(400).send({ error: 'issueNumber or prNumber required' });
     });
 
     /** Merge dans develop de la branche d'un onglet (implémentation, PR, ou chat d'issue). */
@@ -552,17 +638,17 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
     /** Merge dans develop de la branche d'une issue ou d'une PR, hors onglet (pages Issues et PR). */
     app.post<{ Params: { id: string }; Body: { issueNumber?: number; prNumber?: number } }>('/api/repos/:id/merge-integration', async (request, reply) => {
         const repo = getRepo(Number(request.params.id));
-        if (!repo) return reply.code(404).send({ error: 'dépôt introuvable' });
+        if (!repo) return reply.code(404).send({ error: 'repository not found' });
         const { issueNumber, prNumber } = request.body;
         if (prNumber !== undefined) return mergeIntegration(repo, { branch: await pullBranch(repo, prNumber), issueNumber: null, prNumber }, 0);
         if (issueNumber !== undefined) return mergeIntegration(repo, { branch: await issueBranch(repo, issueNumber), issueNumber, prNumber: null }, 0);
-        return reply.code(400).send({ error: 'issueNumber ou prNumber requis' });
+        return reply.code(400).send({ error: 'issueNumber or prNumber required' });
     });
 
-    app.post<{ Params: { id: string } }>('/api/jobs/:id/resolve-merge', async (request, reply) => {
+    app.post<{ Params: { id: string }; Body: { chat?: boolean } | undefined }>('/api/jobs/:id/resolve-merge', async (request, reply) => {
         const job = jobs.get(request.params.id);
-        if (!job) return reply.code(404).send({ error: 'job introuvable' });
-        return startMergeResolution(job);
+        if (!job) return reply.code(404).send({ error: 'job not found' });
+        return startMergeResolution(job, { chat: request.body?.chat === true });
     });
 
     /** La PR d'un onglet : celle qu'il relit, ou celle de sa branche (onglet d'implémentation). */
@@ -627,6 +713,29 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
         return repo && listSkills(repo.path);
     });
 
+    /** `false-positives.md` du skill de review (null : pas de fichier, pas de bouton « reject »). */
+    app.get<{ Params: { id: string } }>('/api/repos/:id/false-positives', async (request, reply) => {
+        const repo = repoOr404(request.params.id, reply);
+        return repo && { info: await falsePositivesInfo(repo) };
+    });
+
+    app.post<{ Params: { id: string }; Body: { comment: string; reason: string; path?: string; code?: string } }>('/api/repos/:id/false-positives/suggest', async (request, reply) => {
+        const repo = repoOr404(request.params.id, reply);
+        return repo && suggestFalsePositive(repo, request.body);
+    });
+
+    app.post<{ Params: { id: string }; Body: { line: string } }>('/api/repos/:id/false-positives', async (request, reply) => {
+        const repo = repoOr404(request.params.id, reply);
+        return repo && addFalsePositive(repo, request.body.line);
+    });
+
+    app.post<{ Params: { id: string } }>('/api/repos/:id/false-positives/open', async (request, reply) => {
+        const repo = repoOr404(request.params.id, reply);
+        if (!repo) return;
+        await openFalsePositives(repo);
+        return { ok: true };
+    });
+
     app.post<{ Params: { id: string; number: string }; Body: { review?: boolean; opId?: string } }>('/api/repos/:id/pulls/:number/open', async (request, reply) => {
         const repo = repoOr404(request.params.id, reply);
         return repo && openPr(repo, Number(request.params.number), { review: Boolean(request.body?.review), opId: request.body?.opId });
@@ -655,7 +764,7 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
 
     app.post<{ Params: { id: string; number: string }; Body: Omit<ReviewDraft, 'id' | 'source'> }>('/api/repos/:id/pulls/:number/review/drafts', async (request, reply) => {
         const draft = request.body;
-        if (!draft?.path || typeof draft.line !== 'number') return reply.code(400).send({ error: 'path et line requis' });
+        if (!draft?.path || typeof draft.line !== 'number') return reply.code(400).send({ error: 'path and line required' });
         return reviewRoute(request.params.id, request.params.number, reply, (repo, pr) => {
             insertDraft(repo.id, pr, { path: draft.path, line: draft.line, startLine: draft.startLine ?? null, side: draft.side === 'LEFT' ? 'LEFT' : 'RIGHT', body: draft.body ?? '', label: draft.label ?? null, source: 'me' });
         });
@@ -669,9 +778,30 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
         reviewRoute(request.params.id, request.params.number, reply, () => deleteDraft(Number(request.params.draftId))),
     );
 
+    app.post<{ Params: { id: string; number: string }; Body: { ids?: number[] } }>('/api/repos/:id/pulls/:number/review/drafts/delete', async (request, reply) => {
+        const ids = (request.body?.ids ?? []).filter((id) => Number.isInteger(id));
+        return reviewRoute(request.params.id, request.params.number, reply, (repo, pr) => deleteDrafts(repo.id, pr, ids));
+    });
+
+    /**
+     * Les commentaires écrits sur le diff d'un onglet avant que sa branche ait une PR (clé `-runId`,
+     * voir `web/src/components/pulls/ReviewPanel.tsx`) rejoignent les brouillons de la PR.
+     */
+    app.post<{ Params: { id: string; number: string }; Body: { runId?: number } }>('/api/repos/:id/pulls/:number/review/adopt', async (request, reply) => {
+        const runId = Number(request.body?.runId);
+        if (!Number.isInteger(runId) || runId <= 0 || Number(request.params.number) <= 0) return reply.code(400).send({ error: 'runId and PR number required' });
+        let moved = 0;
+        const state = await reviewRoute(request.params.id, request.params.number, reply, (repo, pr) => {
+            moved = moveDrafts(repo.id, -runId, pr);
+        });
+        if (moved > 0 && state) broadcast({ type: 'review', review: { ...state, prNumber: -runId, drafts: [] } });
+        return state;
+    });
+
     app.post<{ Params: { id: string; number: string } }>('/api/repos/:id/pulls/:number/review/publish', async (request, reply) => {
         const repo = repoOr404(request.params.id, reply);
         if (!repo) return;
+        if (Number(request.params.number) <= 0) return reply.code(400).send({ error: "no PR for this branch: open one first" });
         try {
             const state = await publishReview(repo, Number(request.params.number));
             broadcast({ type: 'review', review: state });

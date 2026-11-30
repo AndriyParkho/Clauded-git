@@ -8,6 +8,7 @@ import { Progress, SubProgress } from './progress.js';
 import { sessions } from './sessions/manager.js';
 import { occupying, queuedDetail, slotFree } from './slots.js';
 import type { BatchItem, BatchResult, DependencyStatus, IssueDependency, Repo, Run } from '../shared/protocol.js';
+import { isImplementation } from '../shared/protocol.js';
 
 /** Diffuse la liste des issues en attente à chaque changement. */
 export const batchEvents = new EventEmitter<{ batch: [items: BatchItem[]] }>();
@@ -30,18 +31,18 @@ function serialized<T>(repoId: number, work: () => Promise<T>): Promise<T> {
 /** Ce qu'attend une issue, en clair : `pending` sont les dépendances elles-mêmes en attente (ou en échec). */
 function waitingDetail(missing: number[], pending: Set<number>, statuses: Map<number, DependencyStatus> = new Map()): string {
     const why = (n: number): string => {
-        if (pending.has(n)) return `#${n} (pas encore lancée)`;
+        if (pending.has(n)) return `#${n} (not started yet)`;
         const parent = statuses.get(n)?.openSubIssues;
-        if (parent) return `#${n} (issue parente : qu'elle soit fermée, ${parent} sous-issue${parent > 1 ? 's' : ''} ouverte${parent > 1 ? 's' : ''})`;
-        return `#${n} (pas encore de PR)`;
+        if (parent) return `#${n} (parent issue: waiting for it to close, ${parent} open sub-issue${parent !== 1 ? 's' : ''})`;
+        return `#${n} (no PR yet)`;
     };
-    return `attend ${missing.map(why).join(', ')}`;
+    return `waiting for ${missing.map(why).join(', ')}`;
 }
 
 /** Précision affichée au lancement d'une issue dépendante. */
 function stackDetail(statuses: DependencyStatus[]): string | undefined {
     const stacked = statuses.find((s) => s.openPr);
-    return stacked?.openPr ? `empilée sur la PR #${stacked.openPr.number} (${stacked.openPr.branch})` : undefined;
+    return stacked?.openPr ? `stacked on PR #${stacked.openPr.number} (${stacked.openPr.branch})` : undefined;
 }
 
 /** Lance une implémentation ; elle occupe une place dès maintenant (voir `slots.ts`). */
@@ -69,17 +70,17 @@ export interface BatchRequest {
  */
 export async function startBatch(repo: Repo, request: BatchRequest): Promise<BatchResult> {
     const numbers = [...new Set(request.issues)];
-    if (numbers.length === 0) throw new Error('aucune issue sélectionnée');
+    if (numbers.length === 0) throw new Error('no issue selected');
     const order = launchOrder(numbers, request.dependencies);
     const progress = new Progress(request.opId);
     const label = (n: number): string => `Issue #${n}`;
     const links = request.links ?? [];
-    progress.plan([...(links.length ? ['Dépendances des issues parentes écrites sur GitHub'] : []), ...order.map(label)]);
+    progress.plan([...(links.length ? ['Parent issue dependencies written to GitHub'] : []), ...order.map(label)]);
     if (links.length) {
-        progress.step('Dépendances des issues parentes écrites sur GitHub', links.map((l) => `#${l.issue} bloquée par #${l.dependsOn}`).join(', '));
+        progress.step('Parent issue dependencies written to GitHub', links.map((l) => `#${l.issue} blocked by #${l.dependsOn}`).join(', '));
         // Un refus n'empêche pas le lot : il reste signalé dans l'étape.
         const warnings = await addBlockedByLinks(repo, links).catch((error: unknown) => [String(error)]);
-        if (warnings.length) progress.detail(warnings.join(' ; '));
+        if (warnings.length) progress.detail(warnings.join('; '));
     }
 
     const result: BatchResult = { started: [], waiting: [], failed: [] };
@@ -93,32 +94,34 @@ export async function startBatch(repo: Repo, request: BatchRequest): Promise<Bat
             const statuses = reopened || dependsOn.length === 0 ? new Map<number, DependencyStatus>() : await dependencyStatuses(repo, dependsOn.filter((d) => !blockedInBatch.includes(d)));
             const missing = reopened ? [] : dependsOn.filter((d) => blockedInBatch.includes(d) || !statuses.get(d)?.ready);
             if (missing.length > 0) {
-                const title = (await getIssue(repo, number)).title;
-                const item: Omit<BatchItem, 'createdAt'> = { repoId: repo.id, issueNumber: number, title, dependsOn, planMode: request.planMode, state: 'waiting', detail: waitingDetail(missing, waitingNumbers, statuses) };
-                progress.step(label(number), `en attente : ${item.detail.replace(/^attend /, '')}`);
+                const issue = await getIssue(repo, number);
+                const item: Omit<BatchItem, 'createdAt'> = { repoId: repo.id, issueNumber: number, title: issue.title, dependsOn, planMode: request.planMode, state: 'waiting', detail: waitingDetail(missing, waitingNumbers, statuses), parentIssue: issue.parent, parentTitle: issue.parentTitle };
+                progress.step(label(number), `waiting: ${item.detail.replace(/^waiting for /, '')}`);
                 saveBatchItem(item);
+                changed(); // la file s'affiche au fil du lot, pas seulement à la fin
                 waitingNumbers.add(number);
                 result.waiting.push(getBatchItem(repo.id, number) ?? { ...item, createdAt: new Date().toISOString() });
                 continue;
             }
             if (!reopened && !slotFree()) {
-                const title = (await getIssue(repo, number)).title;
-                const item: Omit<BatchItem, 'createdAt'> = { repoId: repo.id, issueNumber: number, title, dependsOn, planMode: request.planMode, state: 'waiting', detail: queuedDetail() };
+                const issue = await getIssue(repo, number);
+                const item: Omit<BatchItem, 'createdAt'> = { repoId: repo.id, issueNumber: number, title: issue.title, dependsOn, planMode: request.planMode, state: 'waiting', detail: queuedDetail(), parentIssue: issue.parent, parentTitle: issue.parentTitle };
                 progress.step(label(number), item.detail);
                 saveBatchItem(item);
+                changed(); // la file s'affiche au fil du lot, pas seulement à la fin
                 waitingNumbers.add(number);
                 result.waiting.push(getBatchItem(repo.id, number) ?? { ...item, createdAt: new Date().toISOString() });
                 continue;
             }
             const deps = dependsOn.map((d) => statuses.get(d)).filter((s): s is DependencyStatus => s !== undefined);
-            progress.step(label(number), reopened ? 'onglet existant rouvert' : (stackDetail(deps) ?? 'lancement'));
+            progress.step(label(number), reopened ? 'existing tab reopened' : (stackDetail(deps) ?? 'launching'));
             const run = await launch(repo, number, request.planMode, deps, new SubProgress(progress));
-            progress.detail(reopened ? 'onglet existant rouvert' : [stackDetail(deps), 'session lancée'].filter(Boolean).join(' · '));
+            progress.detail(reopened ? 'existing tab reopened' : [stackDetail(deps), 'session started'].filter(Boolean).join(' · '));
             deleteBatchItem(repo.id, number);
             result.started.push(run);
         } catch (error) {
             const message = error instanceof Error ? error.message : String(error);
-            progress.detail(`échec : ${message}`);
+            progress.detail(`failed: ${message}`);
             result.failed.push({ issueNumber: number, error: message });
             // Gardée en échec (relançable depuis l'issue) ; ses dépendantes du lot attendront.
             saveBatchItem({ repoId: repo.id, issueNumber: number, title: `#${number}`, dependsOn, planMode: request.planMode, state: 'failed', detail: message });
@@ -198,7 +201,7 @@ async function startItem(repo: Repo, item: BatchItem, dependencies: DependencySt
 /** Lance une issue en attente sans attendre : elle s'empile sur les dépendances qui ont déjà une PR. */
 export async function forceStart(repo: Repo, issueNumber: number): Promise<Run> {
     const item = getBatchItem(repo.id, issueNumber);
-    if (!item) throw new Error(`#${issueNumber} n'est pas en attente`);
+    if (!item) throw new Error(`#${issueNumber} is not waiting`);
     const statuses = await dependencyStatuses(repo, item.dependsOn);
     const run = await launch(repo, issueNumber, item.planMode, item.dependsOn.map((d) => statuses.get(d)).filter((s): s is DependencyStatus => s !== undefined), new Progress(undefined));
     deleteBatchItem(repo.id, issueNumber);
@@ -222,7 +225,7 @@ export function watchBatches(): void {
             const repo = getRepo(run.repoId);
             if (repo) forgetRunLinks(repo, run);
         }
-        if (run.type !== 'implement' || !['idle', 'closed', 'error'].includes(run.state)) return;
+        if (!isImplementation(run) || !['idle', 'closed', 'error'].includes(run.state)) return;
         // Une place libérée profite aux files de tous les dépôts.
         for (const repoId of new Set(listBatchItems().filter((i) => i.state === 'waiting').map((i) => i.repoId))) scheduleCheck(repoId);
     });

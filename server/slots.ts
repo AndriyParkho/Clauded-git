@@ -1,6 +1,7 @@
 import { MAX_PARALLEL } from './config.js';
 import { listRuns } from './db.js';
 import type { RunState } from '../shared/protocol.js';
+import { isImplementation } from '../shared/protocol.js';
 
 /**
  * Places d'implémentation : au plus `MAX_PARALLEL` onglets d'implémentation où Claude travaille (ou
@@ -12,7 +13,7 @@ const BUSY: RunState[] = ['starting', 'running', 'waiting'];
 let launching = 0;
 
 export function busySlots(): number {
-    return listRuns().filter((run) => run.type === 'implement' && BUSY.includes(run.state)).length + launching;
+    return listRuns().filter((run) => isImplementation(run) && BUSY.includes(run.state)).length + launching;
 }
 
 export function slotFree(): boolean {
@@ -34,5 +35,5 @@ export async function occupying<T>(work: () => Promise<T>): Promise<T> {
 }
 
 export function queuedDetail(): string {
-    return `en file : ${MAX_PARALLEL} implémentation${MAX_PARALLEL > 1 ? 's' : ''} en cours, elle part dès qu'une place se libère`;
+    return `queued: ${MAX_PARALLEL} implementation${MAX_PARALLEL !== 1 ? 's' : ''} running, it starts as soon as a slot frees up`;
 }

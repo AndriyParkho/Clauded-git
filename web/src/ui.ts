@@ -27,6 +27,9 @@ interface UiState {
     pinnedRuns: number[];
     /** Ordre des onglets choisi par glisser-déposer dans le rail ; les absents vont à la fin de leur groupe. */
     runOrder: number[];
+    /** Familles du rail repliées (onglets des sous-issues d'une parente), par `familyKey`. */
+    collapsedFamilies: string[];
+    toggleFamily(key: string): void;
     /** Filtre « À toi » du rail : seulement les onglets qui attendent une réponse (non gardé). */
     waitingOnly: boolean;
     toggleRail(): void;
@@ -70,6 +73,13 @@ export const useUi = create<UiState>((set, get) => ({
     focusedPane: 0,
     pinnedRuns: read<number[]>('clauded.pinnedRuns', []),
     runOrder: read<number[]>('clauded.runOrder', []),
+    collapsedFamilies: read<string[]>('clauded.collapsedFamilies', []),
+    toggleFamily: (key) => {
+        const current = get().collapsedFamilies;
+        const collapsedFamilies = current.includes(key) ? current.filter((k) => k !== key) : [...current, key];
+        write('clauded.collapsedFamilies', collapsedFamilies);
+        set({ collapsedFamilies });
+    },
     waitingOnly: false,
     toggleRail: () => {
         const next = !get().railCollapsed;

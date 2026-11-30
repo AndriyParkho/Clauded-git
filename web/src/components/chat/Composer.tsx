@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { imageFiles, toAttachment } from '../../images';
 import { EMPTY_INPUT, useStore } from '../../store';
 import type { ImageAttachment, SlashCommandInfo } from '../../../../shared/protocol';
+import { slashSuggestions, type SlashSuggestion } from '../../slashUsages';
 
 interface Props {
     /** Onglet du chat : la saisie en cours lui appartient et survit au changement d'onglet. */
@@ -45,7 +46,9 @@ export function Composer({ runId, commands, running, draft, onDraftConsumed, has
 
     // Autocomplétion des commandes slash tant que la première ligne n'a pas d'espace.
     const query = text.startsWith('/') && !/\s/.test(text) ? text.slice(1).toLowerCase() : undefined;
-    const suggestions = useMemo(() => (query === undefined ? [] : commands.filter((c) => c.name.toLowerCase().includes(query)).slice(0, 12)), [commands, query]);
+    // Chaque commande, suivie de ses usages (`/core-review self`, `/core-review pr <n>`…).
+    const entries = useMemo(() => commands.flatMap(slashSuggestions), [commands]);
+    const suggestions = useMemo(() => (query === undefined ? [] : entries.filter((c) => c.command.toLowerCase().includes(query)).slice(0, 12)), [entries, query]);
 
     useEffect(() => setCursor(0), [query]);
 
@@ -63,7 +66,7 @@ export function Composer({ runId, commands, running, draft, onDraftConsumed, has
                 const attachment = await toAttachment(file);
                 setImages((current) => [...current, attachment]);
             } catch (error) {
-                notify(`Image ignorée : ${String(error instanceof Error ? error.message : error)}`);
+                notify(`Image skipped: ${String(error instanceof Error ? error.message : error)}`);
             }
         }
         area.current?.focus();
@@ -82,9 +85,15 @@ export function Composer({ runId, commands, running, draft, onDraftConsumed, has
         void attach(imageFiles(event.dataTransfer));
     };
 
-    const accept = (command: SlashCommandInfo): void => {
-        setText(`/${command.name} `);
-        area.current?.focus();
+    const accept = (suggestion: SlashSuggestion): void => {
+        setText(suggestion.insert);
+        // Curseur au premier argument à remplir (`<n>`) une fois le texte rendu.
+        requestAnimationFrame(() => {
+            const el = area.current;
+            if (!el) return;
+            el.focus();
+            el.setSelectionRange(suggestion.caret, suggestion.caret);
+        });
     };
 
     const submit = (): void => {
@@ -107,7 +116,7 @@ export function Composer({ runId, commands, running, draft, onDraftConsumed, has
                 setCursor((cursor - 1 + suggestions.length) % suggestions.length);
                 return;
             }
-            if (event.key === 'Tab' || (event.key === 'Enter' && !event.shiftKey && text !== `/${suggestions[cursor]?.name}`)) {
+            if (event.key === 'Tab' || (event.key === 'Enter' && !event.shiftKey && text !== `/${suggestions[cursor]?.label}`)) {
                 event.preventDefault();
                 const chosen = suggestions[cursor];
                 if (chosen) accept(chosen);
@@ -134,12 +143,12 @@ export function Composer({ runId, commands, running, draft, onDraftConsumed, has
         >
             {suggestions.length > 0 && (
                 <div className="suggestions">
-                    {suggestions.map((command, i) => (
-                        <button key={command.name} className={i === cursor ? 'selected' : ''} onMouseDown={(e) => e.preventDefault()} onClick={() => accept(command)}>
-                            <span className="mono">/{command.name}</span>
+                    {suggestions.map((suggestion, i) => (
+                        <button key={suggestion.label} className={i === cursor ? 'selected' : ''} onMouseDown={(e) => e.preventDefault()} onClick={() => accept(suggestion)}>
+                            <span className="mono">/{suggestion.label}</span>
                             <span className="muted">
-                                {command.argumentHint ? `${command.argumentHint} · ` : ''}
-                                {command.description}
+                                {suggestion.hint ? `${suggestion.hint}${suggestion.description ? ' · ' : ''}` : ''}
+                                {suggestion.description}
                             </span>
                         </button>
                     ))}
@@ -150,7 +159,7 @@ export function Composer({ runId, commands, running, draft, onDraftConsumed, has
                     {images.map((image, i) => (
                         <span key={i} className="attachment" title={image.name ?? `image ${i + 1}`}>
                             <img src={`data:${image.mediaType};base64,${image.data}`} alt="" />
-                            <button className="attachment-remove" onClick={() => setImages(images.filter((_, j) => j !== i))} title="Retirer">
+                            <button className="attachment-remove" onClick={() => setImages(images.filter((_, j) => j !== i))} title="Remove">
                                 ×
                             </button>
                         </span>
@@ -158,7 +167,7 @@ export function Composer({ runId, commands, running, draft, onDraftConsumed, has
                 </div>
             )}
             <div className="composer-row">
-                <button className="attach" onClick={() => picker.current?.click()} title="Joindre une image (ou colle-la / glisse-la dans la saisie)">
+                <button className="attach" onClick={() => picker.current?.click()} title="Attach an image (or paste / drop it into the input)">
                     📎
                 </button>
                 <input
@@ -178,16 +187,16 @@ export function Composer({ runId, commands, running, draft, onDraftConsumed, has
                     onChange={(e) => setText(e.target.value)}
                     onKeyDown={onKeyDown}
                     onPaste={onPaste}
-                    placeholder="Message pour Claude… (Entrée pour envoyer, Maj+Entrée pour une nouvelle ligne, / pour les commandes, ⌘V pour coller une image)"
+                    placeholder="Message Claude… (Enter to send, Shift+Enter for a new line, / for commands, ⌘V to paste an image)"
                     rows={2}
                 />
                 {running ? (
-                    <button className="danger" onClick={onStop} title="Interrompre Claude">
+                    <button className="danger" onClick={onStop} title="Interrupt Claude">
                         Stop
                     </button>
                 ) : (
                     <button className="primary" onClick={submit} disabled={!canSend}>
-                        Envoyer
+                        Send
                     </button>
                 )}
             </div>

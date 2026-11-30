@@ -5,11 +5,11 @@ import { send } from '../../ws';
 import type { McpServerInfo, McpServerState, McpStatus } from '../../../../shared/protocol';
 
 const STATE: Record<McpServerState, { label: string; dot: string; order: number }> = {
-    connected: { label: 'connecté', dot: 'dot-idle', order: 0 },
-    pending: { label: 'connexion…', dot: 'dot-starting', order: 1 },
-    'needs-auth': { label: 'authentification requise', dot: 'dot-waiting', order: 2 },
-    failed: { label: 'échec', dot: 'dot-error', order: 3 },
-    disabled: { label: 'désactivé', dot: '', order: 4 },
+    connected: { label: 'connected', dot: 'dot-idle', order: 0 },
+    pending: { label: 'connecting…', dot: 'dot-starting', order: 1 },
+    'needs-auth': { label: 'needs authentication', dot: 'dot-waiting', order: 2 },
+    failed: { label: 'failed', dot: 'dot-error', order: 3 },
+    disabled: { label: 'disabled', dot: '', order: 4 },
 };
 
 function ServerRow({ server, runId, busy }: { server: McpServerInfo; runId: number; busy: boolean }): ReactElement {
@@ -30,21 +30,21 @@ function ServerRow({ server, runId, busy }: { server: McpServerInfo; runId: numb
                 <span className="spacer" />
                 {server.tools.length > 0 && (
                     <button className="link" onClick={() => setOpen(!open)}>
-                        {server.tools.length} outil{server.tools.length > 1 ? 's' : ''} {open ? '▴' : '▾'}
+                        {server.tools.length} tool{server.tools.length !== 1 ? 's' : ''} {open ? '▴' : '▾'}
                     </button>
                 )}
                 {server.status !== 'disabled' && (
-                    <button className="small" disabled={busy} onClick={() => act('reconnect')} title="Relancer la connexion à ce serveur">
-                        Reconnecter
+                    <button className="small" disabled={busy} onClick={() => act('reconnect')} title="Reconnect to this server">
+                        Reconnect
                     </button>
                 )}
                 <button className="small" disabled={busy} onClick={() => act(server.status === 'disabled' ? 'enable' : 'disable')}>
-                    {server.status === 'disabled' ? 'Activer' : 'Désactiver'}
+                    {server.status === 'disabled' ? 'Enable' : 'Disable'}
                 </button>
             </div>
             {server.target && <div className="muted mono mcp-target">{server.target}</div>}
             {server.error && <div className="error mcp-error">{server.error}</div>}
-            {server.status === 'needs-auth' && <div className="muted">L'authentification OAuth se fait depuis un terminal : `claude` puis `/mcp`.</div>}
+            {server.status === 'needs-auth' && <div className="muted">OAuth authentication is done from a terminal: `claude` then `/mcp`.</div>}
             {open && (
                 <div className="mcp-tools">
                     {server.tools.map((tool) => (
@@ -88,15 +88,15 @@ function McpCard({ status }: { status: McpStatus }): ReactElement {
     return (
         <div className="mcp-card" onClickCapture={() => setBusyUntil(Date.now() + 1500)}>
             <div className="mcp-head">
-                <strong>Serveurs MCP</strong>
+                <strong>MCP servers</strong>
                 <span className="muted">
-                    {servers.length} serveur{servers.length > 1 ? 's' : ''} : {summary || 'aucun'} · {new Date(status.at).toLocaleTimeString('fr-FR')}
+                    {servers.length} server{servers.length !== 1 ? 's' : ''}: {summary || 'none'} · {new Date(status.at).toLocaleTimeString('en-GB')}
                 </span>
                 <span className="spacer" />
-                <button className="small" onClick={() => send({ type: 'mcp', runId: status.runId, action: 'status' })} title="Rafraîchir">
+                <button className="small" onClick={() => send({ type: 'mcp', runId: status.runId, action: 'status' })} title="Refresh">
                     ↻
                 </button>
-                <button className="small" onClick={() => dismiss(status.runId)} title="Fermer">
+                <button className="small" onClick={() => dismiss(status.runId)} title="Close">
                     ×
                 </button>
             </div>

@@ -4,16 +4,17 @@ import { api } from '../../api';
 import { useStore } from '../../store';
 import { stateDot } from '../Tabs';
 import type { Run } from '../../../../shared/protocol';
+import { retryAction, useRetry } from '../ErrorBox';
 
 const OTHER = 'other';
 
 function ago(iso: string): string {
     const minutes = Math.round((Date.now() - Date.parse(iso)) / 60_000);
-    if (minutes < 1) return "à l'instant";
-    if (minutes < 60) return `il y a ${minutes} min`;
+    if (minutes < 1) return 'just now';
+    if (minutes < 60) return `${minutes} min ago`;
     const hours = Math.round(minutes / 60);
-    if (hours < 24) return `il y a ${hours} h`;
-    return new Date(iso).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' });
+    if (hours < 24) return `${hours} h ago`;
+    return new Date(iso).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
 }
 
 const home = (path: string): string => path.replace(/^\/Users\/[^/]+/, '~');
@@ -36,11 +37,12 @@ export function SpecsPage(): ReactElement {
     const [busy, setBusy] = useState(false);
     const [specs, setSpecs] = useState<Run[] | null>(null);
 
+    const [attempt, retry] = useRetry();
     useEffect(() => {
         api.specs()
             .then(setSpecs)
-            .catch((e: unknown) => notify(String(e)));
-    }, [notify, openRuns.length]);
+            .catch((e: unknown) => notify(String(e), { action: retryAction(retry) }));
+    }, [notify, openRuns.length, attempt, retry]);
 
     useEffect(() => {
         if (!where && repos[0]) setWhere(String(repos[0].id));
@@ -75,8 +77,8 @@ export function SpecsPage(): ReactElement {
         <div className="page">
             <h2>Spec</h2>
             <p className="muted spec-intro">
-                Un chat Claude Code à gauche, la spec rendue en direct à droite (markdown et mermaid, versions comparables). Sélectionne un passage pour le commenter : le commentaire part avec ton message suivant. Quand
-                la spec est prête, Claude la découpe en issues, tu corriges le découpage, l'app crée les issues sur GitHub (parente, sous-issues, « bloquée par ») et lance leur implémentation.
+                A Claude Code chat on the left, the spec rendered live on the right (markdown and mermaid, comparable versions). Select a passage to comment on it: the comment goes with your next message. When
+                the spec is ready, Claude splits it into issues, you correct the split, and the app creates the issues on GitHub (parent, sub-issues, “blocked by”) and starts implementing them.
             </p>
             <div className="form-row">
                 <select value={where} onChange={(e) => setWhere(e.target.value)}>
@@ -85,18 +87,18 @@ export function SpecsPage(): ReactElement {
                             {r.owner ? `${r.owner}/${r.name}` : home(r.path)}
                         </option>
                     ))}
-                    <option value={OTHER}>Autre dossier…</option>
+                    <option value={OTHER}>Other folder…</option>
                 </select>
-                {where === OTHER && <input value={folder} onChange={(e) => setFolder(e.target.value)} placeholder="~/dev/mon-idee (créé s'il n'existe pas)" />}
-                <input className="spec-file-input" value={file} onChange={(e) => setFile(e.target.value)} title="Fichier de spec, relatif au dossier" />
+                {where === OTHER && <input value={folder} onChange={(e) => setFolder(e.target.value)} placeholder="~/dev/my-idea (created if missing)" />}
+                <input className="spec-file-input" value={file} onChange={(e) => setFile(e.target.value)} title="Spec file, relative to the folder" />
                 <button className="primary" disabled={busy || !where || (where === OTHER && !folder.trim())} onClick={() => void start()}>
-                    Nouvelle spec
+                    New spec
                 </button>
             </div>
 
             <h3>Specs</h3>
-            {!specs && <div className="muted">chargement…</div>}
-            {specs?.length === 0 && <div className="muted">Aucune spec pour l'instant.</div>}
+            {!specs && <div className="muted">loading…</div>}
+            {specs?.length === 0 && <div className="muted">No specs yet.</div>}
             {specs && specs.length > 0 && (
                 <table className="table">
                     <tbody>
@@ -104,13 +106,13 @@ export function SpecsPage(): ReactElement {
                             const current = live.get(spec.id) ?? spec;
                             return (
                                 <tr key={spec.id}>
-                                    <td>{current.archived ? <span className="dot dot-closed" title="onglet fermé" /> : stateDot(current.state)}</td>
+                                    <td>{current.archived ? <span className="dot dot-closed" title="tab closed" /> : stateDot(current.state)}</td>
                                     <td>{current.title}</td>
                                     <td className="mono muted">{home(current.specPath ?? current.cwd)}</td>
                                     <td className="muted">{ago(current.updatedAt)}</td>
                                     <td>
                                         <button className="small" onClick={() => void open(current)}>
-                                            {current.archived ? 'Reprendre' : 'Ouvrir'}
+                                            {current.archived ? 'Resume' : 'Open'}
                                         </button>
                                     </td>
                                 </tr>

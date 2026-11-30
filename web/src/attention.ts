@@ -81,7 +81,7 @@ async function notifySystem(run: Run, text: string): Promise<void> {
     if (!('Notification' in window) || Notification.permission !== 'granted') return;
     closeSystem(run.id);
     const repo = repoName(run, useStore.getState().repos);
-    const notification = new Notification(run.title || `Onglet #${run.id}`, { body: `${repo} · ${text}`, tag: `clauded-run-${run.id}` });
+    const notification = new Notification(run.title || `Tab #${run.id}`, { body: `${repo} · ${text}`, tag: `clauded-run-${run.id}` });
     notification.onclick = () => {
         window.focus();
         showRun(run.id);
@@ -110,17 +110,17 @@ function onTransition(run: Run, previous: Run): void {
         closeSystem(run.id);
     }
     let text: string | undefined;
-    if (run.state === 'waiting') text = 'attend ta réponse';
-    else if (previous.state === 'running' && run.state === 'idle') text = 'a terminé son tour';
-    else if (previous.state === 'running' && run.state === 'error') text = "s'est arrêté sur une erreur";
+    if (run.state === 'waiting') text = 'is waiting for your reply';
+    else if (previous.state === 'running' && run.state === 'idle') text = 'finished its turn';
+    else if (previous.state === 'running' && run.state === 'error') text = 'stopped on an error';
     if (!text) return;
 
     const { focused, visible } = inView(run.id);
     if (focused && visible) return;
-    store.notify(`${run.title || `Onglet #${run.id}`} ${text}`, {
+    store.notify(`${run.title || `Tab #${run.id}`} ${text}`, {
         kind: 'info',
         key: attentionKey(run.id),
-        action: { label: 'Ouvrir', run: () => showRun(run.id) },
+        action: { label: 'Open', run: () => showRun(run.id) },
     });
     // Fenêtre au premier plan : le toast suffit, inutile de doubler par une notification système.
     if (!focused) void notifySystem(run, text);
@@ -136,10 +136,10 @@ let offered = false;
 function offerPermission(): void {
     if (offered || !useNotificationPrefs.getState().system || !('Notification' in window) || Notification.permission !== 'default') return;
     offered = true;
-    useStore.getState().notify('Active les notifications système pour être prévenu quand un onglet attend, même fenêtre en arrière-plan.', {
+    useStore.getState().notify('Turn on system notifications to be alerted when a tab is waiting, even with the window in the background.', {
         kind: 'info',
         key: 'notifications-permission',
-        action: { label: 'Activer', run: () => void askPermission() },
+        action: { label: 'Enable', run: () => void askPermission() },
     });
 }
 

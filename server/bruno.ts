@@ -51,17 +51,17 @@ export async function brunoState(repo: Repo): Promise<BrunoState> {
 /** Fait pointer Bruno sur un checkout du dépôt (principal ou worktree) avec la commande du profil. */
 export async function switchBruno(repo: Repo, path: string): Promise<BrunoState & { output: string }> {
     const { bruno } = await loadProfile(repo);
-    if (!bruno) throw new Error('pas de commande Bruno dans le profil du dépôt (champ « bruno »)');
+    if (!bruno) throw new Error('no Bruno command in the repository profile (“bruno” field)');
     const checkouts = [repo.path, ...(await listWorktrees(repo.path)).map((w) => w.path)];
     const wanted = await real(path);
     let checkout: string | undefined;
     for (const candidate of checkouts) if ((await real(candidate)) === wanted) checkout = candidate;
-    if (!checkout) throw new Error(`${path} n'est ni le dépôt ni un de ses worktrees`);
+    if (!checkout) throw new Error(`${path} is neither the repository nor one of its worktrees`);
     path = checkout;
     const result = await zsh(bruno.replaceAll('{path}', '"$1"'), [path]);
     // Un zsh interactif sans terminal peut bavarder sur stderr : seule la sortie de la commande compte.
     const output = result.stdout.trim().split('\n').filter(Boolean).at(-1) ?? '';
-    if (result.code !== 0) throw new Error(output || result.stderr.trim() || `${bruno} a échoué (code ${result.code})`);
+    if (result.code !== 0) throw new Error(output || result.stderr.trim() || `${bruno} failed (code ${result.code})`);
     lastSwitched.set(repo.id, path);
     return { command: bruno, active: (await activeCheckout(repo)) ?? path, output };
 }

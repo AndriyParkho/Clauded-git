@@ -21,18 +21,6 @@ interface Props {
     disabled?: boolean;
 }
 
-/** Premier ancêtre qui rogne son contenu (volet, panneau qui défile), sinon la fenêtre. */
-function clipBox(el: HTMLElement): { left: number; right: number } {
-    for (let node = el.parentElement; node && node !== document.body; node = node.parentElement) {
-        const style = getComputedStyle(node);
-        if (style.overflowX !== 'visible' || style.overflowY !== 'visible') {
-            const box = node.getBoundingClientRect();
-            return { left: Math.max(0, box.left), right: Math.min(window.innerWidth, box.right) };
-        }
-    }
-    return { left: 0, right: window.innerWidth };
-}
-
 /**
  * Menu déroulant : ferme au clic extérieur et sur Échap, flèches haut/bas entre les éléments,
  * focus rendu au bouton à la fermeture.
@@ -54,19 +42,39 @@ export function Menu({ label, icon, title, children, align = 'left', closeOnClic
         return () => document.removeEventListener('mousedown', outside);
     }, [open]);
 
-    // Gardé dans la zone visible : un menu ouvert vers la gauche depuis un bouton en bord de volet
-    // passerait sous le rail (ou serait rogné par le volet).
+    // Le menu passe en `position: fixed` à la place où le CSS l'ouvre : un volet qui défile ou rogne
+    // (`overflow`) ne peut plus le couper, et il reste dans la fenêtre (recalé à gauche, à droite,
+    // ou ouvert vers le haut s'il manque de place en bas).
     useLayoutEffect(() => {
         const el = list.current;
         if (!open || !el) return;
-        el.style.marginLeft = '';
-        const box = el.getBoundingClientRect();
-        const bounds = clipBox(el);
-        const margin = 8;
-        let shift = 0;
-        if (box.left < bounds.left + margin) shift = bounds.left + margin - box.left;
-        else if (box.right > bounds.right - margin) shift = Math.max(bounds.left + margin - box.left, bounds.right - margin - box.right);
-        if (shift !== 0) el.style.marginLeft = `${Math.round(shift)}px`;
+        const place = (): void => {
+            for (const prop of ['position', 'left', 'top', 'right', 'bottom', 'margin'] as const) el.style[prop] = '';
+            // Position sans l'animation d'entrée (translateY) : offsetLeft/offsetTop ignorent les transformations.
+            const parent = (el.offsetParent ?? document.body).getBoundingClientRect();
+            const natural = { left: parent.left + el.offsetLeft, top: parent.top + el.offsetTop, width: el.offsetWidth, height: el.offsetHeight };
+            const anchor = trigger.current?.getBoundingClientRect();
+            const margin = 8;
+            const maxLeft = window.innerWidth - natural.width - margin;
+            const left = Math.max(margin, Math.min(natural.left, maxLeft));
+            let top = natural.top;
+            if (anchor && top + natural.height > window.innerHeight - margin && top > anchor.top) {
+                // Pas la place en dessous : au-dessus du bouton si elle y est, sinon collé en bas de la fenêtre.
+                top = anchor.top - 6 - natural.height >= margin ? anchor.top - 6 - natural.height : window.innerHeight - margin - natural.height;
+            }
+            Object.assign(el.style, { position: 'fixed', left: `${Math.round(left)}px`, top: `${Math.round(Math.max(margin, top))}px`, right: 'auto', bottom: 'auto', margin: '0' });
+        };
+        place();
+        // Le bouton bouge avec le défilement de son volet : le menu le suit.
+        const follow = (e: Event): void => {
+            if (!(e.target instanceof Node && el.contains(e.target))) place();
+        };
+        window.addEventListener('resize', place);
+        window.addEventListener('scroll', follow, true);
+        return () => {
+            window.removeEventListener('resize', place);
+            window.removeEventListener('scroll', follow, true);
+        };
     }, [open]);
 
     const close = (): void => {

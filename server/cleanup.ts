@@ -122,12 +122,12 @@ export async function listCleanup(repo: Repo): Promise<CleanupList> {
         }
 
         const reasons: string[] = [];
-        if (pr?.state === 'MERGED') reasons.push(`PR #${pr.number} mergée`);
-        if (issue?.state === 'CLOSED') reasons.push(`issue #${issue.number} fermée`);
-        if (pr?.state === 'CLOSED' && (reasons.length > 0 || numbers.pr !== null)) reasons.push(`PR #${pr.number} fermée sans merge`);
-        if (branch && (await mergedByGit(branch))) reasons.push(`déjà mergée dans ${base}`);
-        if (branch && gone.has(branch)) reasons.push('branche distante supprimée');
-        if (worktree && !branch && basename(worktree.path) === '_merge') reasons.push('worktree temporaire de merge');
+        if (pr?.state === 'MERGED') reasons.push(`PR #${pr.number} merged`);
+        if (issue?.state === 'CLOSED') reasons.push(`issue #${issue.number} closed`);
+        if (pr?.state === 'CLOSED' && (reasons.length > 0 || numbers.pr !== null)) reasons.push(`PR #${pr.number} closed without merging`);
+        if (branch && (await mergedByGit(branch))) reasons.push(`already merged into ${base}`);
+        if (branch && gone.has(branch)) reasons.push('remote branch deleted');
+        if (worktree && !branch && basename(worktree.path) === '_merge') reasons.push('temporary merge worktree');
         if (reasons.length === 0) {
             kept++;
             continue;
@@ -138,16 +138,16 @@ export async function listCleanup(repo: Repo): Promise<CleanupList> {
         if (worktree) {
             const status = (await git(worktree.path, ['status', '--porcelain'])).stdout.split('\n').filter(Boolean);
             if (status.length > 0) {
-                warnings.push(`${status.length} fichier${status.length > 1 ? 's' : ''} modifié${status.length > 1 ? 's' : ''} ou non suivi${status.length > 1 ? 's' : ''} : perdu${status.length > 1 ? 's' : ''}`);
+                warnings.push(`${status.length} modified or untracked file${status.length !== 1 ? 's' : ''}: will be lost`);
                 risky = true;
             }
             const tabs = runsIn(worktree.path, runs);
-            if (tabs.length > 0) warnings.push(`onglet${tabs.length > 1 ? 's' : ''} ${tabs.map((t) => `« ${t.title} »`).join(', ')} fermé${tabs.length > 1 ? 's' : ''} et archivé${tabs.length > 1 ? 's' : ''}`);
+            if (tabs.length > 0) warnings.push(`tab${tabs.length !== 1 ? 's' : ''} ${tabs.map((t) => `“${t.title}”`).join(', ')} will be closed and archived`);
         }
         if (branch) {
             const unpushed = Number((await git(repo.path, ['rev-list', '--count', `refs/heads/${branch}`, '--not', '--remotes'])).stdout.trim() || 0);
             if (unpushed > 0) {
-                warnings.push(`${unpushed} commit${unpushed > 1 ? 's' : ''} jamais poussé${unpushed > 1 ? 's' : ''} : perdu${unpushed > 1 ? 's' : ''}`);
+                warnings.push(`${unpushed} commit${unpushed !== 1 ? 's' : ''} never pushed: will be lost`);
                 risky = true;
             }
         }
@@ -168,8 +168,8 @@ const running = new Map<number, JobInfo>();
 export function startCleanup(repo: Repo, ids: string[]): JobInfo {
     const current = running.get(repo.id);
     if (current && jobs.get(current.id)?.status === 'running') return jobs.get(current.id) ?? current;
-    const job = jobs.task(0, `Nettoyage de ${repo.name ?? repo.path}`, async (log) => {
-        log(`$ vérification des ${ids.length} éléments (git fetch --prune, PR et issues sur GitHub)`);
+    const job = jobs.task(0, `Cleanup of ${repo.name ?? repo.path}`, async (log) => {
+        log(`$ checking ${ids.length} item${ids.length !== 1 ? 's' : ''} (git fetch --prune, PRs and issues on GitHub)`);
         const fresh = new Map((await listCleanup(repo)).items.map((item) => [item.id, item]));
         let removed = 0;
         const failed: string[] = [];
@@ -177,7 +177,7 @@ export function startCleanup(repo: Repo, ids: string[]): JobInfo {
             const item = fresh.get(id);
             const name = id.replace(/^(wt|br):/, '').replace(`${repo.path}/`, '');
             if (!item) {
-                log(`\n— ${name} : ignoré, n'est plus à nettoyer`);
+                log(`\n— ${name}: skipped, no longer needs cleaning`);
                 continue;
             }
             log(`\n— ${name}`);
@@ -187,7 +187,7 @@ export function startCleanup(repo: Repo, ids: string[]): JobInfo {
                         sessions.close(run.id);
                         archiveRun(run.id);
                         sessions.notifyRun(run.id);
-                        log(`  onglet « ${run.title} » fermé et archivé`);
+                        log(`  tab “${run.title}” closed and archived`);
                     }
                     // Modifications vues dans la liste (et cochées quand même) : suppression forcée.
                     const dirty = (await git(item.worktree, ['status', '--porcelain'])).stdout.trim() !== '';
@@ -208,7 +208,7 @@ export function startCleanup(repo: Repo, ids: string[]): JobInfo {
             }
         }
         await git(repo.path, ['worktree', 'prune']);
-        log(`\nTerminé : ${removed} supprimé${removed > 1 ? 's' : ''}${failed.length ? `, ${failed.length} en échec (${failed.join(', ')})` : ''}.`);
+        log(`\nDone: ${removed} removed${failed.length ? `, ${failed.length} failed (${failed.join(', ')})` : ''}.`);
         return failed.length === 0;
     });
     running.set(repo.id, job);

@@ -110,9 +110,9 @@ export async function projectsInfo(root: string, base: string): Promise<Projects
 export async function projectDir(root: string, project: string | undefined): Promise<string> {
     if (!project || project === '.') return root;
     const clean = normalize(project);
-    if (isAbsolute(clean) || clean === '..' || clean.startsWith(`..${sep}`)) throw new Error(`projet invalide : ${project}`);
+    if (isAbsolute(clean) || clean === '..' || clean.startsWith(`..${sep}`)) throw new Error(`invalid project: ${project}`);
     const path = join(root, clean);
     const info = await stat(path).catch(() => undefined);
-    if (!info?.isDirectory()) throw new Error(`le dossier ${project} n'existe pas dans ${root}`);
+    if (!info?.isDirectory()) throw new Error(`folder ${project} does not exist in ${root}`);
     return path;
 }
