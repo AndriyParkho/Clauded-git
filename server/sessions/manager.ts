@@ -18,6 +18,7 @@ import { getRepo, getRun, updateRun } from '../db.js';
 import { probeUsage, readUsage } from './account.js';
 import { PromptQueue, sessionOptions } from './options.js';
 import { intentHooks, intentInstructions } from './intent.js';
+import { APP_MCP, appMcpServer } from './appTools.js';
 import { createdIssue, createdIssueInHistory } from './links.js';
 import { readAiTitle, wantsAiTitle } from './title.js';
 import { CONTEXT_HINTS, sessionMcp } from './scope.js';
@@ -158,6 +159,7 @@ export class SessionManager extends EventEmitter<ManagerEvents> {
         const run = getRun(runId);
         if (!run) throw new Error(`tab ${runId} not found`);
         const onlyMcp = await sessionMcp(run);
+        const appMcp = appMcpServer(run);
 
         const queue = new PromptQueue();
         const live: Live = { run, q: undefined as unknown as Query, queue, messages: [], asks: new Map(), commands: [], models: [] };
@@ -176,6 +178,7 @@ export class SessionManager extends EventEmitter<ManagerEvents> {
                 model: run.model ?? undefined,
                 effort: run.effort ?? DEFAULT_EFFORT,
                 onlyMcp,
+                appMcp: appMcp ? { [APP_MCP]: appMcp } : undefined,
                 includePartialMessages: true,
                 canUseTool: (tool, input) => this.decidePermission(live, tool, input),
                 appendSystemPrompt: [artifactInstructions(run.id), CONTEXT_HINTS, ...(intent ? [intent] : [])].join('\n\n'),
@@ -305,16 +308,30 @@ export class SessionManager extends EventEmitter<ManagerEvents> {
     async mcp(runId: number, action: McpAction, server?: string): Promise<void> {
         const live = this.live.get(runId);
         if (!live) throw new Error(`tab ${runId} has no session`);
-        try {
-            if (action === 'reconnect' && server) await live.q.reconnectMcpServer(server);
-            else if ((action === 'enable' || action === 'disable') && server) await live.q.toggleMcpServer(server, action === 'enable');
-        } catch (error) {
-            this.emit('error', runId, `MCP ${server ?? ''}: ${error instanceof Error ? error.message : String(error)}`);
+        let lastAction: McpStatus['lastAction'];
+        if (action !== 'status' && server) {
+            try {
+                if (action === 'reconnect') await live.q.reconnectMcpServer(server);
+                else await live.q.toggleMcpServer(server, action === 'enable');
+                lastAction = { action, server, ok: true };
+            } catch (error) {
+                lastAction = { action, server, ok: false, error: error instanceof Error ? error.message : String(error) };
+            }
         }
-        const servers = await live.q.mcpServerStatus();
+        let servers: Awaited<ReturnType<typeof live.q.mcpServerStatus>>;
+        try {
+            servers = await live.q.mcpServerStatus();
+        } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            this.emit('error', runId, `MCP: ${message}`);
+            // Après une action, la fenêtre attend une réponse : on l'envoie sans liste (le client garde la précédente).
+            if (!lastAction) return;
+            servers = [];
+        }
         const status: McpStatus = {
             runId,
             at: new Date().toISOString(),
+            ...(lastAction ? { lastAction } : {}),
             servers: servers.map((s): McpServerInfo => {
                 const config = (s.config ?? {}) as { type?: string; url?: string; command?: string; args?: string[] };
                 const transport = config.type ?? (config.url ? 'http' : config.command ? 'stdio' : undefined);

@@ -4,6 +4,7 @@
     "private": true,
     "description": "Clauded GIT — issues, worktrees, PR et chats Claude Code dans une seule interface locale.",
     "type": "module",
+    "main": "dist-electron/main.mjs",
     "engines": {
         "node": ">=22"
     },
@@ -14,7 +15,11 @@
         "build": "vite build --config web/vite.config.ts",
         "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p web/tsconfig.json",
         "spike:check": "tsx spike/check.ts",
-        "spike:web": "tsx spike/server.ts"
+        "spike:web": "tsx spike/server.ts",
+        "electron:compile": "esbuild electron/main.ts --bundle --platform=node --format=esm --target=node22 --external:electron --outfile=dist-electron/main.mjs --log-level=warning && esbuild server/index.ts --bundle --platform=node --format=esm --target=node22 --packages=external --outfile=dist-electron/server.mjs --log-level=warning",
+        "electron:dev": "mkdir -p /tmp/clauded-electron/profiles && cp -R ~/.clauded-git/profiles/. /tmp/clauded-electron/profiles/ && npm run electron:compile && concurrently -k -n server,web,electron -c blue,magenta,green \"PORT=4949 CLAUDED_GIT_HOME=/tmp/clauded-electron tsx watch --clear-screen=false server/index.ts\" \"API_PORT=4949 WEB_PORT=5175 vite --config web/vite.config.ts\" \"ELECTRON_START_URL=http://127.0.0.1:5175/ electron .\"",
+        "electron:start": "npm run build && npm run electron:compile && electron .",
+        "electron:build": "npm run build && npm run electron:compile && electron-builder --mac"
     },
     "dependencies": {
         "@anthropic-ai/claude-agent-sdk": "^0.3.322",
@@ -28,6 +33,7 @@
         "react-markdown": "^10.1.0",
         "remark-gfm": "^4.0.1",
         "ws": "^8.22.2",
+        "zod": "^4.6.7",
         "zustand": "^5.1.0"
     },
     "devDependencies": {
@@ -37,8 +43,36 @@
         "@types/ws": "^8.18.2",
         "@vitejs/plugin-react": "^6.3.0",
         "concurrently": "^10.0.7",
+        "electron": "^45.5.0",
+        "electron-builder": "^26.18.0",
+        "esbuild": "^0.28.2",
         "tsx": "^4.23.15",
         "typescript": "^7.0.2",
         "vite": "^8.3.7"
+    },
+    "build": {
+        "appId": "local.clauded-git",
+        "productName": "Clauded GIT",
+        "directories": {
+            "output": "release"
+        },
+        "files": [
+            "dist-electron/**",
+            "web/dist/**",
+            "package.json"
+        ],
+        "asar": false,
+        "mac": {
+            "target": [
+                {
+                    "target": "dmg",
+                    "arch": [
+                        "arm64"
+                    ]
+                }
+            ],
+            "category": "public.app-category.developer-tools",
+            "identity": "-"
+        }
     }
 }

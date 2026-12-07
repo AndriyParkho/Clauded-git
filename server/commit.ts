@@ -1,5 +1,6 @@
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import { git, worktreeStatus } from './git.js';
+import { requireWorktree } from './implement.js';
 import { jobs } from './jobs.js';
 import { loadProfile } from './profiles.js';
 import { sessions } from './sessions/manager.js';
@@ -81,6 +82,7 @@ async function commitMessage(cwd: string, model: string, issueNumber: number | n
  * et celle d'intégration, sauf `allowProtected`.
  */
 export async function commitAndPush(repo: Repo, run: Run, options: { allowProtected?: boolean } = {}): Promise<JobInfo> {
+    requireWorktree(run);
     if (run.state === 'running') throw new Error('Claude is still working in this tab: wait for the turn to finish.');
     const [status, profile] = await Promise.all([worktreeStatus(run.cwd), loadProfile(repo)]);
     const branch = status.branch;

@@ -9,11 +9,15 @@ import { OpenMenu } from '../OpenMenu';
 import { Icon } from '../Icon';
 import { ViewSwitch } from '../ViewSwitch';
 import { SpecPlanPanel } from './SpecPlanPanel';
+import { HtmlSpec } from './HtmlSpec';
 import { chunkDiff, diffLines } from '../../../../shared/linediff';
 import type { Run, SpecFile } from '../../../../shared/protocol';
 import { retryAction, useRetry } from '../ErrorBox';
 
 const baseName = (path: string): string => path.split('/').at(-1) ?? path;
+
+/** Spec en page HTML (iframe, comme un artifact) plutôt qu'en markdown. */
+const isHtml = (path: string): boolean => /\.html?$/i.test(path);
 
 const time = (iso: string): string => new Date(iso).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 
@@ -39,6 +43,7 @@ function SpecDoc({ run, spec }: { run: Run; spec: SpecFile | undefined }): React
             </div>
         );
     }
+    if (isHtml(spec.path)) return <HtmlSpec runId={run.id} source={baseName(spec.path)} content={spec.content} />;
     return (
         <QuoteSelection runId={run.id} source={baseName(spec.path)} placeholder="Your comment on this passage" className="spec-doc">
             <Markdown text={spec.content} />
@@ -169,6 +174,8 @@ export function SpecView({ run }: { run: Run }): ReactElement {
         </span>
     );
 
+    // La page HTML défile dans son iframe, qui remplit le volet.
+    const framed = panel === 'spec' && spec?.content != null && isHtml(spec.path);
     const content = panel === 'spec' ? <SpecDoc run={run} spec={spec} /> : panel === 'versions' ? <SpecVersions spec={spec} /> : panel === 'plan' ? <SpecPlanPanel run={run} /> : null;
 
     return (
@@ -191,7 +198,7 @@ export function SpecView({ run }: { run: Run }): ReactElement {
                                 <Icon name="x" size={14} />
                             </button>
                         </div>
-                        <div className="panel-body">{content}</div>
+                        <div className={`panel-body${framed ? ' panel-body-frame' : ''}`}>{content}</div>
                     </>
                 )
             }

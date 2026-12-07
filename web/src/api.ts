@@ -8,6 +8,7 @@ import type {
     CleanupList,
     WorktreeStats,
     ExistingBranch,
+    HomeGithubStatus,
     HomeItem,
     HomeItemPatch,
     HomeOpenResult,
@@ -33,6 +34,9 @@ import type {
     ReviewState,
     Run,
     RunIntent,
+    GuideState,
+    NewStyleFeedback,
+    StyleFeedback,
     RunType,
     SessionHistoryItem,
     SkillInfo,
@@ -130,6 +134,9 @@ export interface Profile {
     implementMcp: 'project' | 'none' | 'all';
     commitModel: string;
     conflictModel: string;
+    reviewStatuses: string[];
+    readyStatuses: string[];
+    homeReviews: boolean;
 }
 
 export const api = {
@@ -218,7 +225,17 @@ export const api = {
     },
     pull: (repoId: number, number: number) => request<PullDetailResponse>('GET', `/api/repos/${repoId}/pulls/${number}`),
     pullDiff: (repoId: number, number: number) => request<{ patch: string }>('GET', `/api/repos/${repoId}/pulls/${number}/diff`),
-    openPull: (repoId: number, number: number, review: boolean, opId?: string) => request<Run>('POST', `/api/repos/${repoId}/pulls/${number}/open`, { review, opId }),
+    /** `worktree` : sort la branche dans un worktree ; sans, l'onglet tourne dans le checkout principal, en lecture seule. */
+    openPull: (repoId: number, number: number, review: boolean, opId?: string, worktree = false) => request<Run>('POST', `/api/repos/${repoId}/pulls/${number}/open`, { review, worktree, opId }),
+    /** Consignes du dépôt : commentaires de review gardés (avec les réponses de l'agent), mise à jour de la doc par un agent. */
+    guide: (repoId: number) => request<GuideState>('GET', `/api/repos/${repoId}/guide`),
+    recordFeedback: (repoId: number, body: { runId?: number; prNumber: number | null; items: NewStyleFeedback[] }) => request<{ ids: Array<number | null> }>('POST', `/api/repos/${repoId}/guide/feedback`, body),
+    deleteFeedback: (repoId: number, id: number) => request<GuideState>('DELETE', `/api/repos/${repoId}/guide/feedback/${id}`),
+    updateGuide: (repoId: number, all: boolean, opId?: string) => request<Run>('POST', `/api/repos/${repoId}/guide/update`, { all, opId }),
+    /** Commentaires envoyés au chat d'un onglet, avec la réponse de l'agent à chacun. */
+    runComments: (runId: number) => request<StyleFeedback[]>('GET', `/api/runs/${runId}/comments`),
+    /** Donne un worktree à un onglet de PR ouvert sans ; la conversation continue dedans. */
+    createPrWorktree: (runId: number, opId?: string) => request<Run>('POST', `/api/runs/${runId}/pr-worktree`, { opId }),
     skills: (repoId: number) => request<SkillInfo[]>('GET', `/api/repos/${repoId}/skills`),
     falsePositives: (repoId: number) => request<{ info: FalsePositivesInfo | null }>('GET', `/api/repos/${repoId}/false-positives`),
     suggestFalsePositive: (repoId: number, input: { comment: string; reason: string; path?: string; code?: string }) => request<FalsePositiveSuggestion>('POST', `/api/repos/${repoId}/false-positives/suggest`, input),
@@ -238,6 +255,9 @@ export const api = {
     artifacts: (runId: number) => request<ArtifactFile[]>('GET', `/api/runs/${runId}/artifacts`),
     specs: () => request<Run[]>('GET', '/api/specs'),
     home: () => request<HomeItem[]>('GET', '/api/home'),
+    homeGithub: () => request<HomeGithubStatus>('GET', '/api/home/github'),
+    setReviewRepos: (repoIds: number[]) => request<HomeGithubStatus>('PUT', '/api/home/review-repos', { repoIds }),
+    refreshHome: (maxAgeMs?: number) => request<HomeGithubStatus>('POST', '/api/home/refresh', maxAgeMs === undefined ? {} : { maxAgeMs }),
     createNote: (body: NewHomeNote) => request<HomeItem>('POST', '/api/home/notes', body),
     patchHomeItem: (key: string, patch: HomeItemPatch) => request<{ ok: true }>('PATCH', `/api/home/items/${encodeURIComponent(key)}`, patch),
     deleteHomeItem: (key: string) => request<{ ok: true }>('DELETE', `/api/home/items/${encodeURIComponent(key)}`),

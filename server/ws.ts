@@ -40,6 +40,7 @@ export function wireSessionEvents(): void {
         setHomeParents(repoId, parents);
     });
     homeEvents.on('changed', () => broadcast({ type: 'home', items: listHomeItems() }));
+    homeEvents.on('github', (status) => broadcast({ type: 'homeGithub', status }));
     sessions.on('ask', (ask) => broadcast({ type: 'ask', ask }));
     sessions.on('askResolved', (runId, requestId) => broadcast({ type: 'askResolved', runId, requestId }));
     sessions.on('permission', (event) => broadcast({ type: 'permission', event }));

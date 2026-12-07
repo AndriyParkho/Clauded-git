@@ -52,6 +52,18 @@ export interface Profile {
      * (dans develop, ou dans le worktree de passage) : `sonnet`, `opus`…
      */
     conflictModel: string;
+    /**
+     * Valeurs du champ « Status » (GitHub Project) d'une issue qui font apparaître sur l'accueil,
+     * comme review à faire, les PR des autres qui la ferment. Comparaison sans tenir compte de la casse.
+     */
+    reviewStatuses: string[];
+    /**
+     * Status (GitHub Project) des issues qui me sont assignées et qui vont dans « À faire » de
+     * l'accueil tant que le travail n'a pas commencé. Comparaison sans emoji ni casse.
+     */
+    readyStatuses: string[];
+    /** Relever sur GitHub les reviews à faire de ce dépôt pour l'accueil (choisi depuis l'accueil). */
+    homeReviews: boolean;
 }
 
 const PROFILES_DIR = join(DATA_DIR, 'profiles');
@@ -121,6 +133,9 @@ async function guessProfile(repo: Repo): Promise<Profile> {
         implementMcp: 'project',
         commitModel: 'haiku',
         conflictModel: 'sonnet',
+        reviewStatuses: ['Review'],
+        readyStatuses: ['Ready', 'Doing'],
+        homeReviews: false,
         bruno: (await stat(join(repo.path, 'bruno')).then((s) => s.isDirectory()).catch(() => false)) ? 'bru-use {path}' : null,
     };
 }

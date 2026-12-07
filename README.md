@@ -27,6 +27,25 @@ npm start
 
 Variables : `PORT` (4747), `CLAUDED_GIT_HOME` (`~/.clauded-git`, base SQLite), `LOG_LEVEL`.
 
+### App Electron (macOS)
+
+Le même serveur et la même UI, dans une fenêtre. `electron/main.ts` lance le serveur compilé
+(`dist-electron/server.mjs`) dans un processus enfant et ouvre une fenêtre sur lui. Les liens externes
+s'ouvrent dans le navigateur du système. Le PATH vient du shell de connexion, pour trouver `git`, `gh`
+et `claude` même quand l'app est lancée depuis le Finder.
+
+```bash
+node node_modules/electron/install.js   # une fois : télécharge le binaire d'Electron s'il manque
+npm run electron:dev     # Vite + serveur (tsx watch, port 4949, données /tmp/clauded-electron) + fenêtre
+npm run electron:start   # UI et serveur compilés, comme l'app empaquetée, sans créer le .dmg
+npm run electron:build   # release/Clauded GIT-<version>-arm64.dmg (signature ad hoc, non notarisée)
+```
+
+L'app empaquetée utilise `~/.clauded-git`, comme la version web, sur le port fixe 4757
+(`CLAUDED_GIT_PORT`). Le port reste le même d'un lancement à l'autre, ce qui garde l'origine, donc le
+localStorage de l'UI. N'ouvrez pas l'app et `npm run dev` / `npm start` en même temps : les deux
+serveurs partageraient la même base et les mêmes surveillances.
+
 ## Issues
 
 La page Issues classe les issues par statut du GitHub Project (champ « Status », dans l'ordre des
@@ -38,7 +57,8 @@ le numéro d'issue dans le nom de branche (`feature/9307-…`) ou par le dossier
 ## Spec
 
 L'onglet « Spec » ouvre un chat dans un dépôt (ou un dossier, créé au besoin) avec, à côté, le
-fichier de spec (`SPEC.md` par défaut) rendu à chaque écriture, ses versions (gardées en base, 200
+fichier de spec rendu à chaque écriture (`SPEC.html` par défaut : une page HTML autonome, comme un
+artifact, affichée dans un iframe en bac à sable ; un fichier `.md` reste rendu en markdown), ses versions (gardées en base, 200
 par spec) et le découpage en issues. Le découpage est écrit par la session dans
 `~/.clauded-git/specs/run-<id>.issues.json` ; la création des issues (et de leurs liens sous-issue et
 « bloquée par ») est faite par l'app avec `gh`, comme la publication des reviews.

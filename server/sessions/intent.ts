@@ -1,6 +1,7 @@
 import { join, resolve, sep } from 'node:path';
 import type { EffortLevel, HookCallbackMatcher, HookEvent, HookJSONOutput } from '@anthropic-ai/claude-agent-sdk';
 import { artifactsDir } from '../artifacts.js';
+import { REVIEWS_DIR } from '../review.js';
 import type { InvestigationEnv, Run } from '../../shared/protocol.js';
 
 /**
@@ -48,15 +49,46 @@ function inside(path: string, dir: string): boolean {
 }
 
 /**
- * Garde-fous d'une session en lecture seule (investigation, question) : écriture permise seulement
- * dans le dossier d'artifacts de l'onglet, et pour une investigation, seulement les serveurs MCP de
- * son environnement. Un hook plutôt que `canUseTool` : il s'applique même quand les réglages du
- * compte autorisent déjà l'outil.
+ * Onglet de PR sans worktree : sa session tourne dans le checkout principal du dépôt, qui n'est pas sur
+ * la branche de la PR (et où tu travailles peut-être). Il est en lecture seule, comme une question.
+ */
+export function prWithoutWorktree(run: Pick<Run, 'type' | 'worktree'>): boolean {
+    return run.type === 'pr' && run.worktree === null;
+}
+
+/**
+ * Commandes git qui changent le checkout (branche, fichiers, historique) : `git checkout`, `git -C x
+ * switch`, `gh pr checkout`… Les lectures (`git show`, `git grep`, `git fetch`) restent permises.
+ */
+const CHECKOUT_CHANGES = /\bgit(?:\s+(?:-[Cc]\s+\S+|--?[\w-]+(?:=\S+)?))*\s+(?:checkout|switch|reset|restore|stash|pull|merge|rebase|commit|push|clean|cherry-pick|revert|am|apply|rm|mv|add)\b|\bgh\s+pr\s+checkout\b/;
+
+/** Fichier de documentation ou de consignes (ce que l'onglet des consignes du dépôt peut modifier). */
+function isDoc(path: string, root: string): boolean {
+    const rel = resolve(path).slice(root.length + 1);
+    return /\.(md|mdc|markdown|txt)$/i.test(rel) || /^(\.claude|\.cursor|\.github)\//.test(rel) || rel.startsWith('docs/');
+}
+
+/**
+ * Garde-fous d'une session en lecture seule (investigation, question, PR sans worktree) : écriture
+ * permise seulement dans le dossier d'artifacts de l'onglet (et le fichier de review pour une PR) ;
+ * pour une investigation, seulement les serveurs MCP de son environnement ; pour une PR sans worktree,
+ * pas de commande git qui touche au checkout principal. Un hook plutôt que `canUseTool` : il
+ * s'applique même quand les réglages du compte autorisent déjà l'outil.
  */
 export function intentHooks(run: Run, mcpServers: () => Promise<string[]>): Partial<Record<HookEvent, HookCallbackMatcher[]>> | undefined {
-    if (!run.intent) return undefined;
+    const pr = prWithoutWorktree(run);
+    if (!run.intent && !pr) return undefined;
     const artifacts = resolve(artifactsDir(run.id));
+    // Onglet des consignes du dépôt : il n'écrit que de la documentation, dans son worktree.
+    const guide = run.intent === 'guide' && run.worktree !== null ? resolve(run.worktree) : null;
+    const writable = pr ? [artifacts, resolve(REVIEWS_DIR)] : [artifacts];
+    const canWrite = (path: string): boolean => writable.some((dir) => inside(path, dir)) || (guide !== null && inside(path, guide) && isDoc(path, guide));
     const env = run.intent === 'investigation' ? (run.env ?? 'prod') : null;
+    const why = guide
+        ? `Coding guide tab: you only edit documentation and instruction files (Markdown, \`.claude/\`, \`.cursor/rules\`…) in ${guide}, not the code.`
+        : run.intent
+        ? `Read-only tab (${run.intent}): you do not modify the code. Write only in ${artifacts}/ (report, pages). Propose changes in your answer or in the report.`
+        : `PR tab without a worktree: you are in the main checkout, which is not on the PR branch, so you do not modify it. Write only in ${artifacts}/ or the review file. If changes are needed, propose them, or ask me to create a worktree for the PR (“Create worktree” button of the tab).`;
     return {
         PreToolUse: [
             {
@@ -67,8 +99,14 @@ export function intentHooks(run: Run, mcpServers: () => Promise<string[]>): Part
                         if (WRITE_TOOLS.has(tool)) {
                             const args = (input.tool_input ?? {}) as { file_path?: string; notebook_path?: string };
                             const path = args.file_path ?? args.notebook_path;
-                            if (path && inside(path, artifacts)) return {};
-                            return deny(`Read-only tab (${run.intent}): you do not modify the code. Write only in ${artifacts}/ (report, pages). Propose changes in your answer or in the report.`);
+                            if (path && canWrite(path)) return {};
+                            return deny(why);
+                        }
+                        if (pr && tool === 'Bash') {
+                            const command = String((input.tool_input as { command?: unknown } | undefined)?.command ?? '');
+                            if (CHECKOUT_CHANGES.test(command)) {
+                                return deny(`PR tab without a worktree: this command would change the main checkout (branch or files), which is not the PR's. Read the PR with \`git show <commit>:<path>\`, \`git grep <pattern> <commit>\` or \`gh pr diff\`; if you really need the branch checked out, ask me to create a worktree.`);
+                            }
                         }
                         if (env && tool.startsWith('mcp__')) {
                             const server = input.mcp_server?.name ?? tool.slice(5).split('__')[0] ?? '';
@@ -84,8 +122,38 @@ export function intentHooks(run: Run, mcpServers: () => Promise<string[]>): Part
     };
 }
 
+/** Consigne d'un onglet de PR : où lire le code, selon qu'il a un worktree ou non. */
+function prInstructions(run: Run): string | undefined {
+    if (run.type !== 'pr' || run.prNumber === null) return undefined;
+    const n = run.prNumber;
+    if (!prWithoutWorktree(run)) {
+        return [
+            `# PR #${n}`,
+            '',
+            `You are in a worktree on the PR branch${run.branch ? ` (\`${run.branch}\`)` : ''}: read and search the files directly. If earlier in this conversation you were in the main checkout of the repository (tab opened without a worktree), that is over: use the files of this worktree from now on.`,
+        ].join('\n');
+    }
+    return [
+        `# PR #${n}, without a worktree`,
+        '',
+        `This tab was opened on PR #${n} without a worktree: you are in the main checkout of the repository, which is **not** on the PR branch${run.branch ? ` (\`${run.branch}\`)` : ''}, and may hold my own work in progress.`,
+        `- Read the PR from git, not from the checkout: latest commit with \`gh pr view ${n} --json headRefOid -q .headRefOid\` (already fetched by the app; if git says the object is missing, run \`git fetch origin pull/${n}/head\`), diff with \`gh pr diff ${n}\`, whole files with \`git show <commit>:<path>\`, search with \`git grep <pattern> <commit>\`. Read, Grep and Glob on the checkout show other versions of the files: use them only for code the PR does not touch, and keep that in mind with subagents too (tell them the commit).`,
+        '- Read-only: do not modify files (Edit and Write are blocked, except in the artifacts folder and the review file), and do not run commands that change the checkout (checkout, switch, reset, stash, pull, commit…, `gh pr checkout`: blocked).',
+        '- If you need to run the tests, build, or modify the code, say so: I can create a worktree for the PR, and this conversation will continue there.',
+    ].join('\n');
+}
+
 /** Consigne ajoutée au prompt système selon l'intention de l'onglet. */
 export function intentInstructions(run: Run): string | undefined {
+    const pr = prInstructions(run);
+    if (pr) return pr;
+    if (run.intent === 'guide') {
+        return [
+            '# Repository instructions from my reviews',
+            '',
+            "This tab turns my review comments into the repository's instructions and documentation, in its own worktree and branch. Read the repository as much as needed, but edit only documentation and instruction files (Edit and Write are blocked elsewhere), do not run commands that change anything outside this worktree, and do not commit: I review the diff and commit myself.",
+        ].join('\n');
+    }
     if (run.intent === 'question') {
         return [
             '# Question about the code',

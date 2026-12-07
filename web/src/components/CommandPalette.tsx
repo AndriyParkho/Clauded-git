@@ -141,7 +141,8 @@ function runActions(run: Run, profile: Profile | undefined, models: ModelChoice[
     const item = (id: string, rest: Omit<Item, 'id' | 'group' | 'runId'>): Item => ({ id: `tab-${run.id}-${id}`, group, runId: run.id, ...rest });
     const setPanel = (panel: Panel): void => useStore.getState().setPanel(run.id, panel);
     const panels = runPanels(run);
-    const hasJobs = panels.some((p) => p.panel === 'jobs');
+    // PR ouverte sans worktree : pas de commandes (le serveur les refuse dans le checkout principal).
+    const hasJobs = panels.some((p) => p.panel === 'jobs') && !(run.type === 'pr' && run.worktree === null);
 
     const interrupt: Item[] =
         run.state === 'running' ? [item('interrupt', { label: 'Interrupt Claude', icon: 'x', keywords: 'stop halt interrupt cancel', run: () => send({ type: 'interrupt', runId: run.id }) })] : [];

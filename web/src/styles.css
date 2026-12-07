@@ -511,6 +511,8 @@ button.sub-tag:hover { color: var(--fg); border-color: var(--line-strong); }
 .mcp-name { font-weight: 600; }
 .mcp-target { padding-left: 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mcp-error { padding-left: 16px; font-size: 12.5px; white-space: pre-wrap; }
+.mcp-result { padding-left: 16px; font-size: 12.5px; }
+.mcp-result.ok { color: var(--ok); }
 .mcp-tools { padding: 4px 0 4px 16px; display: flex; flex-direction: column; gap: 2px; font-size: 12.5px; }
 .mcp-tool { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .user-images { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
@@ -761,6 +763,26 @@ button.has-error { border-color: var(--ko); }
 
 /* Nettoyage des worktrees et branches */
 .cleanup-modal { width: min(860px, 100%); }
+.guide-modal { max-height: 85vh; overflow: auto; }
+.guide-current { border: 1px solid var(--line); border-radius: var(--radius); padding: 6px 10px; background: var(--bg); }
+.guide-current summary { cursor: pointer; color: var(--fg-strong); }
+.guide-feedback-title { display: flex; align-items: baseline; gap: 8px; }
+.guide-feedback.used { opacity: 0.6; }
+.guide-feedback-head { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.guide-feedback-head .mono { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.guide-feedback-body { white-space: pre-wrap; line-height: 1.5; }
+.sent-comments { margin-top: 6px; }
+.sent-comments summary { cursor: pointer; color: var(--dim); }
+.sent-comments ul { list-style: none; margin: 6px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; max-height: 40vh; overflow: auto; }
+.sent-comment { border: 1px solid var(--line); border-radius: var(--radius); padding: 6px 10px; background: var(--bg); display: flex; flex-direction: column; gap: 4px; }
+.sent-comment-head { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.sent-comment-head .mono { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sent-comment-body { white-space: pre-wrap; line-height: 1.5; }
+.sent-comment-answer { border-left: 2px solid var(--line-strong); padding-left: 8px; color: var(--fg); }
+.sent-comment-status { font-size: 12px; padding: 0 6px; border-radius: var(--radius); border: 1px solid var(--line); color: var(--dim); white-space: nowrap; }
+.sent-comment-status.status-done { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 50%, var(--line)); }
+.sent-comment-status.status-answered { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 50%, var(--line)); }
+.sent-comment-status.status-partial, .sent-comment-status.status-declined { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 50%, var(--line)); }
 .cleanup-select { display: flex; align-items: center; gap: 12px; }
 .cleanup-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .cleanup-item { border: 1px solid var(--line); border-radius: var(--radius); padding: 8px 10px; background: var(--bg); display: flex; flex-direction: column; gap: 4px; }
@@ -802,6 +824,9 @@ button.has-error { border-color: var(--ko); }
 .form-row .spec-file-input { flex: 0 0 180px; }
 .spec-hint { font-weight: 400; font-size: 12px; }
 .spec-doc { padding: 16px 20px; max-width: 920px; }
+.panel-body-frame { display: flex; overflow: hidden; }
+.spec-frame { flex: 1; display: flex; min-width: 0; }
+.spec-frame iframe { flex: 1; width: 100%; border: 0; background: #fff; }
 .spec-doc .markdown h1 { font-family: var(--font-heading); font-size: 20px; letter-spacing: -0.01em; margin: 18px 0 8px; }
 .spec-doc .markdown h2 { font-family: var(--font-heading); font-size: 16px; margin: 22px 0 8px; border-bottom: 1px solid var(--line); padding-bottom: 6px; }
 .spec-doc .markdown h3 { font-size: 15px; margin: 16px 0 6px; }
@@ -1017,6 +1042,7 @@ body.resizing iframe { pointer-events: none; }
 .intent-investigation.env-prod { --intent: var(--ko); }
 .intent-investigation.env-prelive { --intent: var(--warn); }
 .intent-question { --intent: var(--accent); }
+.intent-guide { --intent: var(--ok); }
 .rail-tab-icon[class*='intent-'] > .icon, .pane-bar-icon[class*='intent-'] > .icon, .chat-title[class*='intent-'] > .icon { color: var(--intent); }
 .intent-badge {
     display: inline-flex; align-items: center; margin-left: 8px; padding: 1px 8px; border-radius: var(--radius-pill);

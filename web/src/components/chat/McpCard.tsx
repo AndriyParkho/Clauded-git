@@ -1,5 +1,5 @@
 import type { ReactElement } from 'react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useStore } from '../../store';
 import { send } from '../../ws';
 import type { McpServerInfo, McpServerState, McpStatus } from '../../../../shared/protocol';
@@ -12,10 +12,28 @@ const STATE: Record<McpServerState, { label: string; dot: string; order: number 
     disabled: { label: 'disabled', dot: '', order: 4 },
 };
 
-function ServerRow({ server, runId, busy }: { server: McpServerInfo; runId: number; busy: boolean }): ReactElement {
+type ServerAction = 'reconnect' | 'enable' | 'disable';
+
+const PENDING_LABEL: Record<ServerAction, string> = { reconnect: 'reconnecting…', enable: 'enabling…', disable: 'disabling…' };
+const DONE_LABEL: Record<ServerAction, string> = { reconnect: 'Reconnected', enable: 'Enabled', disable: 'Disabled' };
+const FAIL_LABEL: Record<ServerAction, string> = { reconnect: 'Reconnect', enable: 'Enable', disable: 'Disable' };
+
+function ServerRow({
+    server,
+    busy,
+    pending,
+    result,
+    onAction,
+}: {
+    server: McpServerInfo;
+    busy: boolean;
+    pending: ServerAction | undefined;
+    result: McpStatus['lastAction'];
+    onAction: (action: ServerAction) => void;
+}): ReactElement {
     const [open, setOpen] = useState(false);
-    const state = STATE[server.status];
-    const act = (action: 'reconnect' | 'enable' | 'disable'): void => send({ type: 'mcp', runId, action, server: server.name });
+    const state = pending ? { label: PENDING_LABEL[pending], dot: 'dot-starting' } : STATE[server.status];
+    const act = onAction;
     return (
         <div className={`mcp-server ${server.status}`}>
             <div className="mcp-row">
@@ -42,6 +60,17 @@ function ServerRow({ server, runId, busy }: { server: McpServerInfo; runId: numb
                     {server.status === 'disabled' ? 'Enable' : 'Disable'}
                 </button>
             </div>
+            {result &&
+                (result.ok ? (
+                    <div className="mcp-result ok">
+                        ✓ {DONE_LABEL[result.action]}
+                        {result.action !== 'disable' && server.status !== 'connected' ? ` — now ${STATE[server.status].label}` : ''}
+                    </div>
+                ) : (
+                    <div className="error mcp-error">
+                        {FAIL_LABEL[result.action]} failed: {result.error}
+                    </div>
+                ))}
             {server.target && <div className="muted mono mcp-target">{server.target}</div>}
             {server.error && <div className="error mcp-error">{server.error}</div>}
             {server.status === 'needs-auth' && <div className="muted">OAuth authentication is done from a terminal: `claude` then `/mcp`.</div>}
@@ -76,8 +105,31 @@ export function McpDialog({ status }: { status: McpStatus }): ReactElement {
 
 function McpCard({ status }: { status: McpStatus }): ReactElement {
     const dismiss = useStore((s) => s.dismissMcp);
-    const [busyUntil, setBusyUntil] = useState(0);
-    const busy = Date.now() < busyUntil;
+    // Action en cours : elle dure jusqu'à la prochaine réponse du serveur (nouvel `at`), pas un délai fixe.
+    const [pending, setPending] = useState<{ server: string; action: ServerAction; since: string } | undefined>();
+    const [refreshing, setRefreshing] = useState<string | undefined>();
+    const waiting = pending !== undefined && pending.since === status.at;
+    const isRefreshing = refreshing !== undefined && refreshing === status.at;
+    const busy = waiting || isRefreshing;
+    // Filet de sécurité : si le serveur ne répond jamais (session fermée, erreur), on rend la main après 60 s.
+    useEffect(() => {
+        if (!busy) return;
+        const timer = setTimeout(() => {
+            setPending(undefined);
+            setRefreshing(undefined);
+        }, 60_000);
+        return () => clearTimeout(timer);
+    }, [busy]);
+    // Le résultat affiché est celui de la dernière action, tant qu'aucune autre n'est lancée.
+    const result = !waiting ? status.lastAction : undefined;
+    const run = (server: string, action: ServerAction): void => {
+        setPending({ server, action, since: status.at });
+        send({ type: 'mcp', runId: status.runId, action, server });
+    };
+    const refresh = (): void => {
+        setRefreshing(status.at);
+        send({ type: 'mcp', runId: status.runId, action: 'status' });
+    };
     const servers = [...status.servers].sort((a, b) => STATE[a.status].order - STATE[b.status].order || a.name.localeCompare(b.name));
     const counts = servers.reduce<Record<string, number>>((acc, s) => ({ ...acc, [s.status]: (acc[s.status] ?? 0) + 1 }), {});
     const summary = (Object.keys(STATE) as McpServerState[])
@@ -86,22 +138,29 @@ function McpCard({ status }: { status: McpStatus }): ReactElement {
         .join(', ');
 
     return (
-        <div className="mcp-card" onClickCapture={() => setBusyUntil(Date.now() + 1500)}>
+        <div className="mcp-card">
             <div className="mcp-head">
                 <strong>MCP servers</strong>
                 <span className="muted">
                     {servers.length} server{servers.length !== 1 ? 's' : ''}: {summary || 'none'} · {new Date(status.at).toLocaleTimeString('en-GB')}
                 </span>
                 <span className="spacer" />
-                <button className="small" onClick={() => send({ type: 'mcp', runId: status.runId, action: 'status' })} title="Refresh">
-                    ↻
+                <button className="small" disabled={busy} onClick={refresh} title="Refresh">
+                    {isRefreshing ? '…' : '↻'}
                 </button>
                 <button className="small" onClick={() => dismiss(status.runId)} title="Close">
                     ×
                 </button>
             </div>
             {servers.map((server) => (
-                <ServerRow key={server.name} server={server} runId={status.runId} busy={busy} />
+                <ServerRow
+                    key={server.name}
+                    server={server}
+                    busy={busy}
+                    pending={waiting && pending.server === server.name ? pending.action : undefined}
+                    result={result?.server === server.name ? result : undefined}
+                    onAction={(action) => run(server.name, action)}
+                />
             ))}
         </div>
     );

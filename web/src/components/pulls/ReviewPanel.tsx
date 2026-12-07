@@ -7,8 +7,8 @@ import { DiffBrowser, DiffSummary, type Anchor } from '../DiffView';
 import { Markdown } from '../Markdown';
 import { timeAgo } from '../issues/IssueBody';
 import { send } from '../../ws';
-import { isCommentable, parseDiff, type DiffFile } from '../../../../shared/diff';
-import type { DraftLabel, DraftSide, FalsePositiveSuggestion, FalsePositivesInfo, ReviewDraft, ReviewEvent, ReviewState } from '../../../../shared/protocol';
+import { codeAt, isCommentable, parseDiff, type DiffFile } from '../../../../shared/diff';
+import type { DraftLabel, DraftSide, FalsePositiveSuggestion, FeedbackStatus, StyleFeedback, FalsePositivesInfo, ReviewDraft, ReviewEvent, ReviewState } from '../../../../shared/protocol';
 import { ErrorBox, retryAction, useRetry } from '../ErrorBox';
 
 const LABELS: DraftLabel[] = ['bloquant', 'à corriger', 'détail', 'question'];
@@ -24,19 +24,7 @@ const EVENTS: Array<{ value: ReviewEvent; label: string }> = [
 
 /** Lignes du diff que vise un brouillon (avec leur préfixe `+`/`-`/` `), pour le citer dans le chat. */
 function codeOf(files: DiffFile[], draft: ReviewDraft): string {
-    const file = files.find((f) => f.path === draft.path);
-    if (!file) return '';
-    const from = draft.startLine ?? draft.line;
-    const lines = file.hunks
-        .flatMap((h) => h.lines)
-        .filter((l) => {
-            const n = draft.side === 'LEFT' ? l.oldLine : l.newLine;
-            return n !== null && n >= from && n <= draft.line;
-        });
-    return lines
-        .slice(0, 40)
-        .map((l) => `${l.kind === 'add' ? '+' : l.kind === 'del' ? '-' : ' '}${l.text}`)
-        .join('\n');
+    return codeAt(files, draft);
 }
 
 /** Message envoyé au chat pour discuter d'un brouillon : où il est, le code, le commentaire, la question. */
@@ -327,24 +315,86 @@ function rangeLabel(side: DraftSide, startLine: number | null | undefined, line:
 }
 
 /** Message envoyé au chat pour faire corriger des brouillons : où, le code visé, le commentaire. */
-export function fixDraftsPrompt(drafts: ReviewDraft[], files: DiffFile[]): string {
+/**
+ * Message envoyé au chat pour corriger des brouillons. Avec `ids` (commentaires gardés par l'app),
+ * chaque commentaire porte son id et l'agent enregistre sa réponse à chacun (outil de l'app), pour
+ * l'historique des commentaires et les consignes du dépôt.
+ */
+export function fixDraftsPrompt(drafts: ReviewDraft[], files: DiffFile[], ids: Array<number | null> = []): string {
     const n = drafts.length;
+    const tracked = ids.some((id) => id !== null);
     const lines = [
-        `Here ${n > 1 ? `are ${n} review comments` : 'is a review comment'} on the diff. Address ${n > 1 ? 'them' : 'it'}: fix what needs fixing. For any remark you don't act on, explain why in your summary.`,
+        `Here ${n > 1 ? `are ${n} review comments` : 'is a review comment'} on the diff. Address ${n > 1 ? 'them' : 'it'}: fix what needs fixing, answer the questions.`,
+        tracked
+            ? `Then record your answer to each comment with the \`${ANSWER_TOOL}\` tool, in one call: \`done\` with a few words on what you changed ("Implemented" is enough when obvious), \`answered\` for a question or a remark that called for an answer rather than a change, \`partial\` or \`declined\` with the reason. Finally, give a short summary here.`
+            : "For any remark you don't act on, explain why in your summary.",
         '',
         '<review_comments>',
     ];
-    for (const draft of drafts) {
+    drafts.forEach((draft, i) => {
         const code = codeOf(files, draft);
+        const id = ids[i];
         lines.push(
-            `### \`${draft.path}\` ${rangeLabel(draft.side, draft.startLine, draft.line)}${draft.label ? ` (${labelText(draft.label)})` : ''}${draft.source === 'claude' ? ' · written by you during the review' : ''}`,
+            `### ${id != null ? `[c${id}] ` : ''}\`${draft.path}\` ${rangeLabel(draft.side, draft.startLine, draft.line)}${draft.label ? ` (${labelText(draft.label)})` : ''}${draft.source === 'claude' ? ' · written by you during the review' : ''}`,
             ...(code ? ['```diff', code, '```'] : []),
             draft.body.trim(),
             '',
         );
-    }
+    });
     lines.push('</review_comments>');
     return lines.join('\n');
+}
+
+/** Nom de l'outil de l'app qui enregistre les réponses (voir server/sessions/appTools.ts). */
+const ANSWER_TOOL = 'mcp__clauded__answer_review_comments';
+
+const STATUS_TEXT: Record<FeedbackStatus, string> = { sent: 'no answer yet', done: 'done', partial: 'partly done', answered: 'answered', declined: 'declined' };
+
+/**
+ * Historique des commentaires envoyés au chat de l'onglet, avec la réponse de l'agent à chacun
+ * (relu à la fin de chaque tour de Claude).
+ */
+function SentComments({ runId, runState, reloadKey }: { runId: number; runState: string | undefined; reloadKey: number }): ReactElement | null {
+    const [comments, setComments] = useState<StyleFeedback[]>([]);
+    useEffect(() => {
+        if (runState === 'running' || runState === 'starting') return;
+        let live = true;
+        api.runComments(runId)
+            .then((list) => live && setComments(list))
+            .catch(() => undefined);
+        return () => {
+            live = false;
+        };
+    }, [runId, runState, reloadKey]);
+    if (comments.length === 0) return null;
+    const waiting = comments.filter((c) => c.status === 'sent').length;
+    return (
+        <details className="sent-comments">
+            <summary>
+                Sent comments ({comments.length}
+                {waiting ? `, ${waiting} without an answer` : ''})
+            </summary>
+            <ul>
+                {[...comments].reverse().map((c) => (
+                    <li key={c.id} className={`sent-comment status-${c.status}`}>
+                        <div className="sent-comment-head">
+                            <span className="mono">
+                                {c.path}:{c.startLine !== null && c.startLine < c.line ? `${c.startLine}-${c.line}` : c.line}
+                            </span>
+                            <span className={`sent-comment-status status-${c.status}`}>{STATUS_TEXT[c.status]}</span>
+                            <span className="muted">{timeAgo(c.createdAt)}</span>
+                        </div>
+                        <div className="sent-comment-body">{c.body}</div>
+                        {c.answer && (
+                            <div className="sent-comment-answer">
+                                <Markdown text={c.answer} />
+                            </div>
+                        )}
+                    </li>
+                ))}
+            </ul>
+        </details>
+    );
 }
 
 interface Props {
@@ -377,6 +427,7 @@ export function ReviewPanel({ repoId, runId, prNumber, source }: Props): ReactEl
     const notify = useStore((s) => s.notify);
     const [adding, setAdding] = useState<Anchor | null>(null);
     const [publishing, setPublishing] = useState(false);
+    const [sentKey, setSentKey] = useState(0);
     const [body, setBody] = useState('');
     // Faux positifs du skill de review : bouton « reject » sur les commentaires de Claude.
     const [falsePositives, setFalsePositives] = useState<FalsePositivesInfo | null>(null);
@@ -384,7 +435,7 @@ export function ReviewPanel({ repoId, runId, prNumber, source }: Props): ReactEl
     const [attempt, retry] = useRetry();
     // Diff en cache côté page : un retour sur l'onglet le réaffiche aussitôt, puis le relit.
     const localRefresh = local?.refresh;
-    const diffKey = localRefresh !== undefined ? (runId !== undefined ? `run-diff:${runId}` : null) : prNumber !== null ? `pr-diff:${repoId}:${prNumber}` : null;
+    const diffKey = localRefresh !== undefined ? (runId !== undefined ? `run-diff:${runId}:${local?.base ?? ''}` : null) : prNumber !== null ? `pr-diff:${repoId}:${prNumber}` : null;
     const diffRead = useCached<string>(diffKey, () => (localRefresh !== undefined ? api.diff(runId ?? 0) : api.pullDiff(repoId, prNumber ?? 0)).then((r) => r.patch));
     const patch = diffRead.data;
     const loadDiff = diffRead.reload;
@@ -444,10 +495,20 @@ export function ReviewPanel({ repoId, runId, prNumber, source }: Props): ReactEl
         if (!review || runId === undefined) return;
         const drafts = review.drafts.filter((d) => d.body.trim());
         if (drafts.length === 0) return;
-        send({ type: 'prompt', runId, text: fixDraftsPrompt(drafts, files) });
+        // Gardés d'abord (historique avec les réponses de l'agent, consignes du dépôt) : leurs ids vont dans le message.
+        const items = drafts.map((d) => ({ path: d.path, line: d.line, startLine: d.startLine, side: d.side, body: d.body, label: d.label, source: d.source, code: codeOf(files, d) }));
+        const ids = await api
+            .recordFeedback(repoId, { runId, prNumber, items })
+            .then((r) => r.ids)
+            .catch((e: unknown) => {
+                notify(`Comments not kept in the history: ${String(e)}`, runId);
+                return [];
+            });
+        send({ type: 'prompt', runId, text: fixDraftsPrompt(drafts, files, ids) });
         // Confiés à Claude : ils quittent les brouillons (sinon ils partiraient aussi à la publication).
         await act(() => api.deleteDrafts(repoId, scope, drafts.map((d) => d.id)));
-        notify(`${drafts.length} comment${drafts.length !== 1 ? 's' : ''} sent to chat.`, { kind: 'info', runId });
+        setSentKey((k) => k + 1);
+        notify(`${drafts.length} comment${drafts.length !== 1 ? 's' : ''} sent to chat; Claude's answers appear under “Sent comments”.`, { kind: 'info', runId });
     };
 
     // Clic : commente la ligne ; Maj+clic sur le même fichier et le même côté : étend jusqu'à elle.
@@ -588,6 +649,7 @@ export function ReviewPanel({ repoId, runId, prNumber, source }: Props): ReactEl
                         {prNumber !== null && <span className="muted">or publish them on the PR</span>}
                     </div>
                 )}
+                {runId !== undefined && <SentComments runId={runId} runState={runState} reloadKey={sentKey} />}
                 {prNumber !== null && (
                     <textarea
                         className="review-body"

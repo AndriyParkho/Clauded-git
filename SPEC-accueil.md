@@ -397,6 +397,33 @@ home_item (
 - **Fermeture d'un onglet commencé** : il revient dans À faire, et le toast propose « C'est fait ».
   Ignorer le toast revient à répondre « Non ».
 
+**Phase 2, partie reviews livrée** (30 novembre 2026). La recette et l'accordéon des parentes
+restent à faire.
+
+- Le collecteur est dans `server/homeReviews.ts`. Il fait une requête GraphQL par dépôt actif, l'un
+  après l'autre. Une requête unique pour tous les dépôts faisait expirer GitHub (HTTP 502) ; après
+  un 502 ou un 504, il refait un essai avec 20 PR au lieu de 50. Chaque requête contient deux
+  recherches (`-author:@me draft:false`, 50 PR au plus, et
+  `review-requested:@me`), plus `viewer` et `rateLimit`. Il fait une seconde requête par alias pour
+  les reviews suivies absentes de la recherche (mergée, fermée, ou hors des 50 plus récentes).
+- Clé : `review:<repoId>:<pr>`. Le masquage (`payload.hiddenAt`) et le détail de la PR
+  (`payload.review`) sont dans le JSON `payload`, pas dans des colonnes.
+- Passage en fait automatique : `merged`, `closed` ou `status` (l'issue a quitté la Review). Un
+  élément sorti tout seul revient s'il repasse en Review. Un élément marqué fait à la main reste
+  fait.
+- **Dépôts relevés** : seulement ceux choisis dans le menu « Reviews » de l'accueil (profil
+  `homeReviews`, `false` par défaut). Un dépôt retiré perd ses lignes de review.
+- **Issues assignées, pas commencées** (ajout du 2 décembre 2026, source `assigned`, clé
+  `assigned:<repoId>:<issue>`) : issues ouvertes qui me sont assignées dans les dépôts relevés,
+  dont le Status est dans `profile.readyStatuses` (par défaut `["Ready", "Doing"]`, soit
+  « 🔖 Ready » et « 🏗 Doing »). Elles sont écartées dès qu'un travail a commencé : branche liée sur
+  GitHub (`linkedBranches`), PR ouverte qui ferme l'issue, ou onglet d'implémentation dans l'app. Les issues parentes (avec des sous-issues) sont exclues :
+  ce sont leurs sous-issues qui arrivent dans « À faire ».
+  Une issue fermée passe en fait. Une issue commencée, désassignée ou qui change de Status est
+  effacée de l'accueil, sauf si je l'ai masquée. Le clic ouvre l'issue dans la page Issues.
+- **Comparaison des Status** sans emoji, ponctuation ni casse : « 👀 Review » vaut `Review`.
+- `POST /api/home/refresh {maxAgeMs?}`, `GET /api/home/github`, message WebSocket `homeGithub`. `PUT /api/home/review-repos {repoIds}`.
+
 ## 12. Décisions (25 novembre 2026)
 
 | Sujet | Décision |

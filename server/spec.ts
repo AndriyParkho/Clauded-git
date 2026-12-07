@@ -12,7 +12,10 @@ import { sessions } from './sessions/manager.js';
 import type { Repo, Run, SpecFile, SpecIssue, SpecPlan } from '../shared/protocol.js';
 
 const SPECS_DIR = join(DATA_DIR, 'specs');
-const DEFAULT_FILE = 'SPEC.md';
+const DEFAULT_FILE = 'SPEC.html';
+
+/** Spec en page HTML (rendue dans un iframe) plutôt qu'en markdown. */
+export const isHtmlSpec = (path: string): boolean => /\.html?$/i.test(path);
 
 // ---------------------------------------------------------------------------------------------
 // Création d'un onglet spec
@@ -23,7 +26,7 @@ export interface NewSpec {
     repoId?: number;
     /** Dossier (créé s'il n'existe pas) quand la spec ne part pas d'un dépôt. */
     cwd?: string;
-    /** Fichier de spec, relatif au dossier (`SPEC.md` par défaut). */
+    /** Fichier de spec, relatif au dossier (`SPEC.html` par défaut ; `.md` pour une spec en markdown). */
     file?: string;
 }
 
@@ -58,8 +61,14 @@ export function specPrompt(cwd: string, specPath: string, exists: boolean): stri
         `Let's write the spec for this idea together in \`${shown}\`${exists ? ' (the file already exists: read it first and start from there)' : ''}.`,
         '',
         "- First ask me the missing questions needed to frame it (the problem, who uses it, what is out of scope), then write.",
-        `- Keep \`${shown}\` up to date at every exchange: I see it rendered live next to the chat (markdown, diagrams in \`\`\`mermaid blocks).`,
-        '- Mark the points awaiting my decision **[to decide]**.',
+        ...(isHtmlSpec(specPath)
+            ? [
+                  `- Keep \`${shown}\` up to date at every exchange: I see it rendered live next to the chat, like an artifact. It is a single self-contained HTML page, written to be read: clear typography, a table of contents for long specs, tables, callouts, diagrams (inline SVG, or mermaid from a CDN pinned to an exact version), screen mockups in HTML/CSS when they help.`,
+                  '- CSS and JavaScript inside the file; libraries only from a CDN (cdnjs, jsDelivr, unpkg) pinned to an exact version. No other local file, no external data: it is shown in a sandbox from its content alone. Readable in light and dark mode (`prefers-color-scheme`).',
+                  '- Keep the text selectable and in the page itself (not in images or canvas): I select passages to comment on them.',
+                  '- Mark the points awaiting my decision **[to decide]**, highlighted so they stand out.',
+              ]
+            : [`- Keep \`${shown}\` up to date at every exchange: I see it rendered live next to the chat (markdown, diagrams in \`\`\`mermaid blocks).`, '- Mark the points awaiting my decision **[to decide]**.']),
         '- My feedback often quotes a passage of the spec (`>` block): change that passage, not the rest.',
         "- Do not create any issue on GitHub: the app takes care of it when the spec is ready.",
     ].join('\n');

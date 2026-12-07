@@ -1,7 +1,7 @@
 import { DatabaseSync, type SQLInputValue, type SQLOutputValue } from 'node:sqlite';
 import type { EffortLevel, PermissionMode } from '@anthropic-ai/claude-agent-sdk';
 import { DB_PATH } from './config.js';
-import type { BatchItem, DraftLabel, HomeColumn, HomeItem, HomeKind, InstallStatus, InvestigationEnv, Repo, ReviewDraft, ReviewEvent, Run, RunIntent, RunState, RunType } from '../shared/protocol.js';
+import type { BatchItem, DraftLabel, FeedbackStatus, NewStyleFeedback, StyleFeedback, HomeColumn, HomeItem, HomeAssigned, HomeKind, HomeReview, InstallStatus, InvestigationEnv, Repo, ReviewDraft, ReviewEvent, Run, RunIntent, RunState, RunType } from '../shared/protocol.js';
 
 export const db = new DatabaseSync(DB_PATH);
 
@@ -69,6 +69,29 @@ db.exec(`
         created_at  TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS review_draft_pr ON review_draft (repo_id, pr_number);
+
+    -- Commentaires de review gardés pour le guide de code du dépôt (envoyés au chat ou publiés).
+    CREATE TABLE IF NOT EXISTS style_feedback (
+        id          INTEGER PRIMARY KEY,
+        repo_id     INTEGER NOT NULL REFERENCES repo(id) ON DELETE CASCADE,
+        run_id      INTEGER REFERENCES run(id) ON DELETE SET NULL,
+        pr_number   INTEGER,
+        path        TEXT NOT NULL,
+        line        INTEGER NOT NULL,
+        start_line  INTEGER,
+        side        TEXT NOT NULL DEFAULT 'RIGHT',
+        body        TEXT NOT NULL,
+        label       TEXT,
+        source      TEXT NOT NULL,
+        origin      TEXT NOT NULL,
+        code        TEXT NOT NULL DEFAULT '',
+        created_at  TEXT NOT NULL,
+        used_at     TEXT,
+        status      TEXT NOT NULL DEFAULT 'sent',
+        answer      TEXT,
+        answered_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS style_feedback_repo ON style_feedback (repo_id, used_at);
 
     -- Issue d'un lot d'implémentations qui attend ses dépendances (ou dont le lancement a échoué).
     CREATE TABLE IF NOT EXISTS batch_item (
@@ -153,6 +176,11 @@ const runColumns = new Set(db.prepare('PRAGMA table_info(run)').all().map((row) 
 for (const [column, definition] of RUN_MIGRATIONS) {
     if (!runColumns.has(column)) db.exec(`ALTER TABLE run ADD COLUMN ${column} ${definition}`);
 }
+// Table apparue en cours de route (réponses de l'agent ajoutées ensuite).
+const feedbackColumns = new Set(db.prepare('PRAGMA table_info(style_feedback)').all().map((row) => String(row.name)));
+for (const [column, definition] of [['status', "TEXT NOT NULL DEFAULT 'sent'"], ['answer', 'TEXT'], ['answered_at', 'TEXT']] as const) {
+    if (!feedbackColumns.has(column)) db.exec(`ALTER TABLE style_feedback ADD COLUMN ${column} ${definition}`);
+}
 const batchColumns = new Set(db.prepare('PRAGMA table_info(batch_item)').all().map((row) => String(row.name)));
 for (const [column, definition] of [['parent_issue', 'INTEGER'], ['parent_title', 'TEXT']] as const) {
     if (!batchColumns.has(column)) db.exec(`ALTER TABLE batch_item ADD COLUMN ${column} ${definition}`);
@@ -163,6 +191,7 @@ type Row = Record<string, SQLOutputValue>;
 type Cell = SQLOutputValue | undefined;
 
 const now = (): string => new Date().toISOString();
+const FEEDBACK_STATUSES = ['sent', 'done', 'partial', 'answered', 'declined'] as const;
 const str = (value: Cell): string | null => (value === null || value === undefined ? null : String(value));
 const text = (value: Cell): string => str(value) ?? '';
 const num = (value: Cell): number => Number(value ?? 0);
@@ -670,7 +699,7 @@ export function saveSpecPlanRow(runId: number, row: SpecPlanRow): void {
 export interface HomeRow {
     id: number;
     key: string;
-    source: 'note' | 'run';
+    source: 'note' | 'run' | 'review' | 'assigned';
     kind: HomeKind;
     title: string;
     draft: string | null;
@@ -695,13 +724,19 @@ export interface HomePayload {
     otherRepoId?: number | null;
     /** Parente de l'issue de la note (`null` : vérifiée, sans parente), regroupement sur l'accueil. */
     parent?: { number: number; title: string | null } | null;
+    /** Élément `review` : la PR relevée sur GitHub. */
+    review?: HomeReview;
+    /** Élément `assigned` : l'issue relevée sur GitHub. */
+    assigned?: HomeAssigned;
+    /** Review masquée : elle ne revient qu'avec une demande de review à mon nom plus récente. */
+    hiddenAt?: string | null;
 }
 
 function toHomeRow(row: Row): HomeRow {
     return {
         id: num(row.id),
         key: text(row.key),
-        source: text(row.source) === 'run' ? 'run' : 'note',
+        source: (['run', 'review', 'assigned'] as const).find((s) => s === text(row.source)) ?? 'note',
         kind: text(row.kind) as HomeKind,
         title: text(row.title),
         draft: str(row.draft),
@@ -797,4 +832,73 @@ export function setHomePayload(key: string, payload: HomePayload): void {
 
 export function deleteHomeRow(key: string): void {
     db.prepare('DELETE FROM home_item WHERE key = ?').run(key);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Commentaires gardés pour le guide de code
+// ---------------------------------------------------------------------------------------------
+
+function toFeedback(row: Row): StyleFeedback {
+    return {
+        id: num(row.id),
+        repoId: num(row.repo_id),
+        runId: numOrNull(row.run_id),
+        prNumber: numOrNull(row.pr_number),
+        path: text(row.path),
+        line: num(row.line),
+        startLine: numOrNull(row.start_line),
+        side: row.side === 'LEFT' ? 'LEFT' : 'RIGHT',
+        body: text(row.body),
+        label: str(row.label) as DraftLabel | null,
+        source: row.source === 'claude' ? 'claude' : 'me',
+        origin: row.origin === 'published' ? 'published' : 'fix',
+        code: text(row.code),
+        createdAt: text(row.created_at),
+        usedAt: str(row.used_at),
+        status: (FEEDBACK_STATUSES as readonly string[]).includes(text(row.status)) ? (text(row.status) as FeedbackStatus) : 'sent',
+        answer: str(row.answer),
+        answeredAt: str(row.answered_at),
+    };
+}
+
+/** Garde des commentaires ; renvoie leurs ids, dans l'ordre (null pour un commentaire vide, ignoré). */
+export function insertFeedback(repoId: number, meta: { runId: number | null; prNumber: number | null; origin: StyleFeedback['origin'] }, items: NewStyleFeedback[]): Array<number | null> {
+    const insert = db.prepare(
+        'INSERT INTO style_feedback (repo_id, run_id, pr_number, path, line, start_line, side, body, label, source, origin, code, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    );
+    return items.map((item) => {
+        if (!item.body.trim()) return null;
+        const result = insert.run(repoId, meta.runId, meta.prNumber, item.path, item.line, item.startLine, item.side, item.body, item.label, item.source, meta.origin, item.code.slice(0, 4000), now());
+        return Number(result.lastInsertRowid);
+    });
+}
+
+export function getFeedback(id: number): StyleFeedback | undefined {
+    const row = db.prepare('SELECT * FROM style_feedback WHERE id = ?').get(id);
+    return row ? toFeedback(row) : undefined;
+}
+
+/** Commentaires envoyés au chat d'un onglet, dans l'ordre d'envoi. */
+export function listRunFeedback(runId: number): StyleFeedback[] {
+    return db.prepare("SELECT * FROM style_feedback WHERE run_id = ? AND origin = 'fix' ORDER BY created_at, id").all(runId).map(toFeedback);
+}
+
+/** Réponse de l'agent à un commentaire (outil `answer_review_comment`). */
+export function answerFeedback(id: number, status: FeedbackStatus, answer: string): void {
+    db.prepare('UPDATE style_feedback SET status = ?, answer = ?, answered_at = ? WHERE id = ?').run(status, answer, now(), id);
+}
+
+/** Les commentaires du dépôt, en attente d'abord, puis les plus récents. */
+export function listFeedback(repoId: number): StyleFeedback[] {
+    return db.prepare('SELECT * FROM style_feedback WHERE repo_id = ? ORDER BY used_at IS NOT NULL, created_at DESC, id DESC').all(repoId).map(toFeedback);
+}
+
+export function markFeedbackUsed(ids: number[]): void {
+    const mark = db.prepare('UPDATE style_feedback SET used_at = ? WHERE id = ?');
+    const at = now();
+    for (const id of ids) mark.run(at, id);
+}
+
+export function deleteFeedback(repoId: number, id: number): void {
+    db.prepare('DELETE FROM style_feedback WHERE id = ? AND repo_id = ?').run(id, repoId);
 }

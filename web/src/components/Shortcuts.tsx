@@ -5,6 +5,7 @@ import { nextWaiting, refreshPermission, useNotificationPrefs } from '../attenti
 import { useStore } from '../store';
 import { ALT, MOD, paneRun, showRun, useUi } from '../ui';
 import { Modal } from './Modal';
+import { closeRun } from './Rail';
 import { orderedRuns } from './Tabs';
 
 function editable(target: EventTarget | null): boolean {
@@ -13,7 +14,7 @@ function editable(target: EventTarget | null): boolean {
 }
 
 /**
- * Raccourcis globaux : ⌘K palette, ⌘B rail, ⌥1…⌥9 et ⌥↑/⌥↓ pour changer d'onglet, ⌥A pour le
+ * Raccourcis globaux : ⌘K palette, ⌘B rail, ⌥1…⌥9 et ⌥↑/⌥↓ pour changer d’onglet, ⌥W pour le fermer, ⌥A pour le
  * prochain onglet qui attend, ? pour l'aide.
  * ⌥ + chiffre ou lettre est lu sur `code` : sur Mac, `key` donne le caractère spécial (¡, ™, æ…).
  */
@@ -41,6 +42,17 @@ export function useShortcuts(): void {
                     if (run) {
                         e.preventDefault();
                         showRun(run.id);
+                    }
+                    return;
+                }
+                // ⌥W : ferme l'onglet affiché dans le volet actif, comme son ×. Aussi depuis la saisie du chat
+                // (« ∑ » n'y est presque jamais tapé), pour ne pas devoir en sortir d'abord.
+                if (e.code === 'KeyW' && !e.shiftKey) {
+                    const shown = paneRun(ui.focusedPane);
+                    const run = shown === undefined ? undefined : runs.find((r) => r.id === shown);
+                    if (run) {
+                        e.preventDefault();
+                        void closeRun(run);
                     }
                     return;
                 }
@@ -83,6 +95,7 @@ const KEYS: Array<{ keys: string[]; label: string }> = [
     { keys: [ALT, '1…9'], label: 'Go to the nth tab in the rail' },
     { keys: [ALT, '↑ / ↓'], label: 'Previous / next tab' },
     { keys: [ALT, 'A'], label: 'Next tab waiting for your reply' },
+    { keys: [ALT, 'W'], label: 'Close the current tab (moves it to Done on the home page)' },
     { keys: [ALT, 'click'], label: 'Open a rail tab to the side (or drag it to the right)' },
     { keys: [MOD, '↵'], label: 'In the palette: open to the side' },
     { keys: ['j', 'k'], label: 'Issues and PRs: next / previous row (also ↓ ↑)' },

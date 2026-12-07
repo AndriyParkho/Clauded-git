@@ -87,7 +87,7 @@ tout est reprenable.
 | Merge dans develop | Push direct sur `develop` (équivalent de `mdev`), via un bouton. |
 | Sous-issues dépendantes | Branches empilées. |
 | Historique des chats | Toutes les sessions Claude Code du repo, pas seulement celles lancées par l'app. |
-| Page Spec | Chat à gauche, `SPEC.md` en direct à droite, annotations, génération des issues. |
+| Page Spec | Chat à gauche, `SPEC.html` en direct à droite, annotations, génération des issues. |
 
 ## 3. Principes
 
@@ -134,13 +134,13 @@ navigateur (React) ⇄ HTTP + WebSocket ⇄ serveur Node local (localhost)
 ### 4.1 Spike : résultats (10 novembre 2026)
 
 Code dans `spike/` (voir `spike/README.md`) : `check.ts` (vérifications headless) et `server.ts` +
-`public/index.html` (un chat dans le navigateur). Lancé dans my-repo, SDK `0.3.322`, Claude Code
+`public/index.html` (un chat dans le navigateur). Lancé dans un monorepo de test, SDK `0.3.322`, Claude Code
 `2.1.322`. Les 5 points du spike sont validés :
 
 | Point | Résultat |
 |---|---|
 | Auth | ✅ compte Claude Team (organisation), `firstParty`, sans clé API. `query.accountInfo()` donne email, organisation, abonnement. |
-| CLAUDE.md, skills, commandes | ✅ CLAUDE.md du repo cité par Claude ; les 9 skills du repo et `my-pr-review` chargés ; 72 commandes slash ; plugins et MCP de ton compte présents. Les skills `user-invocable: false` n'apparaissent pas dans la liste `init.skills` mais sont bien chargés. |
+| CLAUDE.md, skills, commandes | ✅ CLAUDE.md du repo cité par Claude ; les 9 skills du repo et le skill de review du repo chargés ; 72 commandes slash ; plugins et MCP de ton compte présents. Les skills `user-invocable: false` n'apparaissent pas dans la liste `init.skills` mais sont bien chargés. |
 | Tout accepter | ✅ `canUseTool` est appelé pour Bash et répond `allow`. Pas besoin du mode bypass. |
 | Sandbox | **Les sessions SDK ne sont pas sandboxées** : `docker ps` fonctionne depuis l'agent. La sandbox que tu subis vient de l'extension VS Code, pas de tes réglages. `yarn test` passera donc directement. Conséquence : « tout accepter » sans sandbox = l'agent a les mêmes pouvoirs que toi dans un terminal. |
 | `gh api` en écriture | ⚠️ refusé aussi dans la session SDK, par `cc-plugin-sec-default`, un plugin de sécurité **intégré à Claude Code** (pas un fichier de ta machine). Il refuse `gh auth*` et `gh api --method POST\|PUT\|PATCH\|DELETE`. `gh pr create` n'est pas concerné a priori ; à confirmer au premier Implémenter, l'app a de toute façon le secours du §5.4. |
@@ -244,7 +244,7 @@ Corps, commentaires, labels, sous-issues, branche liée, PR liées. Actions :
 
 ```
 ┌ [Issues] [PR] [Spec] [#123 ●] [#124 ⏸ attend] [#125 ✓] ──────────────────────┐
-│ #123 Remise paywall · feature/123-remise-paywall · my-repo                   │
+│ #123 Remise paywall · feature/123-remise-paywall · my-repo                    │
 │ [Ouvrir ▾] [Terminal] [Diff] [Tests] [Lint] [Merge master] [Merge → develop]  │
 ├─────────────────────────────────────────────┬─────────────────────────────────┤
 │ chat : streaming, outils repliés, cartes    │ panneau : issue / diff / PR     │
@@ -312,7 +312,9 @@ Sert pour tes PR et surtout pour celles des collègues que tu dois relire.
 ### 5.7 Page Spec
 
 - À gauche, un chat Claude Code, dans un repo existant ou un nouveau dossier.
-- À droite, `SPEC.md` rendu en direct : rechargé à chaque écriture, mermaid, diff entre deux versions.
+- À droite, la spec rendue en direct : `SPEC.html` par défaut, une page autonome écrite par la session
+  comme un artifact (iframe en bac à sable, position gardée au rechargement, sélection citable), ou
+  `SPEC.md` en markdown avec mermaid. Rechargée à chaque écriture, diff entre deux versions.
 - **Annotations** : tu sélectionnes un passage et tu le commentes. Le commentaire part dans le chat
   comme un retour ciblé (même mécanique que « citer pour répondre »).
 - **Générer les issues**, à la fin :

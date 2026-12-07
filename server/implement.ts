@@ -12,6 +12,7 @@ import { mergeInProgress, resolveConflictsInBackground } from './conflicts.js';
 import { branchName, loadProfile, type Profile } from './profiles.js';
 import { repoSessions } from './repos.js';
 import { sessions } from './sessions/manager.js';
+import { prWithoutWorktree } from './sessions/intent.js';
 import type { DependencyStatus, ExistingBranch, IssueDetail, IssueDetailResponse, IssueWorktree, JobInfo, Repo, Run, SessionHistoryItem, WorktreeInfo } from '../shared/protocol.js';
 import { isImplementation } from '../shared/protocol.js';
 
@@ -423,7 +424,10 @@ export async function chatBranch(repo: Repo, run: Run, current?: string | null):
 
 /** État du worktree d'un onglet et PR de sa branche. */
 export async function runWorktreeInfo(repo: Repo, run: Run): Promise<WorktreeInfo> {
-    const status = await worktreeStatus(run.cwd);
+    // PR sans worktree : le dossier de la session est le checkout principal, dont l'état ne dit rien de la PR.
+    const status = prWithoutWorktree(run)
+        ? { branch: run.branch, dirty: false, changedFiles: 0, ahead: 0, behind: 0, hasUpstream: true, conflicted: [] }
+        : await worktreeStatus(run.cwd);
     // Chat libre : la PR de la branche sortie dans son dossier, s'il y en a une.
     const branch = run.branch ?? (await chatBranch(repo, run, status.branch));
     const pr = branch ? ((await pullRequestForBranch(repo, branch).catch(() => undefined)) ?? null) : null;
@@ -431,7 +435,18 @@ export async function runWorktreeInfo(repo: Repo, run: Run): Promise<WorktreeInf
         updateRun(run.id, { prUrl: pr.url });
         sessions.notifyRun(run.id);
     }
+    if (run.prNumber === null || pr?.number === run.prNumber) syncRunBase(run, pr);
     return { ...status, pr };
+}
+
+/**
+ * La base enregistrée à la création de l'onglet suit celle de sa PR ouverte : la cible peut changer
+ * sur GitHub (parente mergée, PR réempilée…), et le diff et les merges doivent partir de la nouvelle.
+ */
+export function syncRunBase(run: Run, pr: { state: string; baseRefName: string } | null | undefined): void {
+    if (!pr || pr.state !== 'OPEN' || run.baseBranch === null || run.baseBranch === pr.baseRefName) return;
+    updateRun(run.id, { baseBranch: pr.baseRefName });
+    sessions.notifyRun(run.id);
 }
 
 /** Une commande du profil (Tests, Lint…) dans le worktree de l'onglet. */
@@ -445,13 +460,20 @@ export async function runProfileCommand(repo: Repo, run: Run, name: string, proj
 /** Une commande tapée à la main, dans le projet choisi du worktree de l'onglet. */
 export async function runShell(run: Run, name: string, command: string, project?: string): Promise<JobInfo> {
     if (!command.trim()) throw new Error('empty command');
+    requireWorktree(run);
     const cwd = await projectDir(run.cwd, project);
     const dir = project && project !== '.' ? project : undefined;
     return jobs.start(run.id, name, [{ command, cwd }], dir ? { dir } : {});
 }
 
+/** Un onglet de PR sans worktree tourne dans le checkout principal : ni commandes, ni install, ni commit. */
+export function requireWorktree(run: Run): void {
+    if (prWithoutWorktree(run)) throw new Error('this PR tab has no worktree: create one first (“Create worktree”)');
+}
+
 /** L'installation des dépendances du profil (`yarn install`…), à la racine du worktree (workspaces compris). */
 export async function runInstall(repo: Repo, run: Run): Promise<JobInfo> {
+    requireWorktree(run);
     const profile = await loadProfile(repo);
     if (!profile.install) throw new Error('no install command in the profile');
     updateRun(run.id, { installStatus: 'running' });

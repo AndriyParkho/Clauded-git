@@ -33,7 +33,7 @@ export function SpecsPage(): ReactElement {
     const openRuns = useStore((s) => s.runs);
     const [where, setWhere] = useState<string>('');
     const [folder, setFolder] = useState('');
-    const [file, setFile] = useState('SPEC.md');
+    const [file, setFile] = useState('SPEC.html');
     const [busy, setBusy] = useState(false);
     const [specs, setSpecs] = useState<Run[] | null>(null);
 
@@ -77,7 +77,7 @@ export function SpecsPage(): ReactElement {
         <div className="page">
             <h2>Spec</h2>
             <p className="muted spec-intro">
-                A Claude Code chat on the left, the spec rendered live on the right (markdown and mermaid, comparable versions). Select a passage to comment on it: the comment goes with your next message. When
+                A Claude Code chat on the left, the spec rendered live on the right (an HTML page, like an artifact, or markdown for a .md file; comparable versions). Select a passage to comment on it: the comment goes with your next message. When
                 the spec is ready, Claude splits it into issues, you correct the split, and the app creates the issues on GitHub (parent, sub-issues, “blocked by”) and starts implementing them.
             </p>
             <div className="form-row">

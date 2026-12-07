@@ -79,3 +79,13 @@ button.home-badge:hover { border-color: currentColor; }
 .home-item.queued:hover { opacity: 1; }
 .home-item.queued.failed { border-color: color-mix(in srgb, var(--ko) 45%, transparent); }
 .home-item.queued.failed .home-item-icon { color: var(--ko); }
+
+/* Reviews relevées sur GitHub */
+.home-head { display: flex; align-items: center; gap: 10px; }
+.home-github-at { font-size: 12px; }
+.home-github-error { font-size: 12px; color: var(--warn); max-width: 360px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.home-status { padding: 0 5px; border-radius: var(--radius-pill); color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.home-requested { font-weight: 600; color: var(--warn); }
+.home-hidden-toggle { font-size: 12px; align-self: flex-start; }
+.menu-items a[role='menuitem'] { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-radius: var(--radius-sm); color: inherit; text-decoration: none; white-space: nowrap; }
+.menu-items a[role='menuitem']:hover { background: var(--hover); }

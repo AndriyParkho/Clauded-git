@@ -222,6 +222,36 @@ function ToPrButton({ run, number }: { run: Run; number: number }): ReactElement
 }
 
 /**
+ * Onglet de PR ouvert sans worktree (lecture seule, dans le checkout principal) : sort la branche dans
+ * un worktree et y reprend la conversation, pour lancer les tests ou modifier le code.
+ */
+function CreateWorktreeButton({ run }: { run: Run }): ReactElement {
+    const busy = useBusy(`run:${run.id}`);
+    const working = run.state === 'running' || run.state === 'waiting' || run.state === 'starting';
+    const go = async (): Promise<void> => {
+        try {
+            const next = await withProgress(`Worktree for PR #${run.prNumber ?? '?'}`, (opId) => api.createPrWorktree(run.id, opId), { keys: [`run:${run.id}`] });
+            useStore.getState().upsertRun(next);
+        } catch {
+            // L'erreur reste affichée dans le dock.
+        }
+    };
+    return (
+        <button
+            disabled={busy || working}
+            onClick={() => void go()}
+            title={
+                working
+                    ? 'Wait for the end of the turn (or interrupt it) first'
+                    : "Checks out the PR branch in a worktree and continues this conversation there: Claude can then run the tests and change the code, and the tab gets its commands and commit & push. Without it, the tab is read-only in the main checkout."
+            }
+        >
+            <Icon name="commit" size={14} /> {busy ? 'Creating…' : 'Create worktree'}
+        </button>
+    );
+}
+
+/**
  * Actions d'une investigation : rédiger le rapport, le publier (commentaire sur l'issue ou la PR
  * liée, sinon nouvelle issue), passer au correctif (issue implémentée avec le rapport en point de départ).
  */
@@ -309,8 +339,11 @@ export function RepoRunView({ run }: { run: Run }): ReactElement {
     const [reviewing, setReviewing] = useState(false);
     const report = useReport(run);
     const investigation = run.intent === 'investigation';
-    // Chat en lecture seule (investigation, question) : ni commit, ni merge.
-    const readOnly = run.intent !== null;
+    // Chat en lecture seule (investigation, question) : ni commit, ni merge. L'onglet des consignes du
+    // dépôt (`guide`) a son worktree et sa branche : on y relit le diff puis commit & push.
+    const readOnly = run.intent === 'investigation' || run.intent === 'question';
+    // PR ouverte sans worktree : la session lit la PR depuis git, dans le checkout principal ; ni commandes, ni commit.
+    const noWorktree = isPr && run.worktree === null;
 
     // Profil, état de la branche et PR : en cache côté page, pour qu'un retour sur l'onglet les
     // réaffiche aussitôt (ils sont relus en arrière-plan).
@@ -405,7 +438,7 @@ export function RepoRunView({ run }: { run: Run }): ReactElement {
         !readOnly &&
         run.type !== 'merge' &&
         (isPr ? pull !== undefined && pull !== null && !pull.isCrossRepository && pull.state === 'OPEN' : run.issueNumber !== null || run.prNumber !== null || (branch !== null && branch !== base && branch !== profile?.integrationBranch));
-    const canPush = !readOnly && run.type !== 'merge' && !(isPr && pull?.isCrossRepository);
+    const canPush = !readOnly && !noWorktree && run.type !== 'merge' && !(isPr && pull?.isCrossRepository);
 
     const sessionSkills = commands.map((c) => c.name).filter((name) => /review/i.test(name));
     const review = async (): Promise<void> => {
@@ -422,13 +455,18 @@ export function RepoRunView({ run }: { run: Run }): ReactElement {
 
     const actions = (
         <>
-            {repo && <CommandsMenu run={run} jobs={jobs} onShowJobs={(open) => setPanel(run.id, open ? 'jobs' : null)} />}
+            {repo && !noWorktree && <CommandsMenu run={run} jobs={jobs} onShowJobs={(open) => setPanel(run.id, open ? 'jobs' : null)} />}
             {repo && canMerge && <GitMenu repoId={repo.id} base={base} what={what} mergeBase={() => api.mergeBase(run.id)} mergeIntegration={() => api.mergeIntegration(run.id)} disabled={busy} runId={run.id} />}
-            <OpenMenu path={run.worktree ?? run.cwd} runId={run.id}>
-                {repo && <BrunoButton repoId={repo.id} path={run.worktree ?? run.cwd} />}
-            </OpenMenu>
+            {noWorktree ? (
+                <CreateWorktreeButton run={run} />
+            ) : (
+                <OpenMenu path={run.worktree ?? run.cwd} runId={run.id}>
+                    {repo && <BrunoButton repoId={repo.id} path={run.worktree ?? run.cwd} />}
+                </OpenMenu>
+            )}
             {investigation && <ReportActions run={run} report={report} onShow={() => setPanel(run.id, 'report')} />}
-            {repo && run.type === 'chat' && !investigation && <ImplementHereActions run={run} />}
+            {/* Une investigation sans rapport peut aussi passer directement à l'issue (rapport facultatif). */}
+            {repo && run.type === 'chat' && run.intent !== 'guide' && (!investigation || !report?.content?.trim()) && <ImplementHereActions run={run} />}
             {repo && run.type === 'implement' && run.issueNumber !== null && prNumber !== null && <ToPrButton run={run} number={prNumber} />}
             {canPush && <CommitPushButton run={run} info={info} jobs={jobs} onShowJobs={() => setPanel(run.id, 'jobs')} />}
             {isPr && (
@@ -450,9 +488,15 @@ export function RepoRunView({ run }: { run: Run }): ReactElement {
                     {branch !== base && <span className="muted"> → {base}</span>}
                 </span>
             )}
-            {info && (info.dirty ? <span className="warn">{info.changedFiles} changed</span> : <span className="ok-text">clean</span>)}
-            {info?.hasUpstream && (info.ahead > 0 || info.behind > 0) && <span className="mono">↑{info.ahead} ↓{info.behind}</span>}
-            {info?.branch && !info.hasUpstream && <span>not pushed</span>}
+            {noWorktree ? (
+                <span className="muted" title="Opened without a worktree: Claude reads the PR from git in the main checkout, read-only. “Create worktree” to run the tests or change the code.">
+                    no worktree · read-only
+                </span>
+            ) : (
+                info && (info.dirty ? <span className="warn">{info.changedFiles} changed</span> : <span className="ok-text">clean</span>)
+            )}
+            {!noWorktree && info?.hasUpstream && (info.ahead > 0 || info.behind > 0) && <span className="mono">↑{info.ahead} ↓{info.behind}</span>}
+            {!noWorktree && info?.branch && !info.hasUpstream && <span>not pushed</span>}
             {run.installStatus && run.installStatus !== 'ok' && <span className={run.installStatus === 'failed' ? 'error' : 'warn'}>install {run.installStatus === 'running' ? 'running' : run.installStatus === 'failed' ? 'failed' : run.installStatus}</span>}
         </span>
     );

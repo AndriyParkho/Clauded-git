@@ -2,16 +2,16 @@ import { EventEmitter } from 'node:events';
 import { mkdir, readFile, stat, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DATA_DIR } from './config.js';
-import { clearDrafts, getReviewRow, listDrafts, listRepos, replaceClaudeDrafts, saveReviewRow, type NewDraft } from './db.js';
+import { clearDrafts, getReviewRow, insertFeedback, listDrafts, listRepos, replaceClaudeDrafts, saveReviewRow, type NewDraft } from './db.js';
 import { exec } from './exec.js';
 import { repoSlug } from './github.js';
 import type { Profile } from './profiles.js';
 import { forgetPull, getPull, pullAsContext, pullDiff } from './pulls.js';
 import { watchDirectory, type Closable } from './watch.js';
-import { isCommentable, parseDiff } from '../shared/diff.js';
+import { codeAt, isCommentable, parseDiff } from '../shared/diff.js';
 import type { DraftLabel, PullDetail, Repo, ReviewEvent, ReviewState } from '../shared/protocol.js';
 
-const REVIEWS_DIR = join(DATA_DIR, 'reviews');
+export const REVIEWS_DIR = join(DATA_DIR, 'reviews');
 const LABELS: DraftLabel[] = ['bloquant', 'à corriger', 'détail', 'question'];
 /** Labels demandés à la session (anglais) → valeurs stockées ; les valeurs stockées restent acceptées telles quelles. */
 const LABEL_ALIASES: Record<string, DraftLabel> = { blocking: 'bloquant', 'to fix': 'à corriger', nit: 'détail', question: 'question' };
@@ -170,15 +170,24 @@ export const reviewWatcher = new ReviewWatcher();
 // Prompt de review
 // ---------------------------------------------------------------------------------------------
 
-/** Consignes pour la session de review : skill du profil, aucune publication, fichier JSON à écrire. */
-export function reviewPrompt(repo: Repo, pull: PullDetail, profile: Profile, file: string): string {
+/**
+ * Consignes pour la session de review : skill du profil, aucune publication, fichier JSON à écrire.
+ * `worktree` : la session est dans un worktree sorti sur la branche ; sinon dans le checkout principal
+ * (onglet PR sans worktree), où les fichiers de la PR se lisent avec `git show <commit>:<chemin>`.
+ */
+export function reviewPrompt(repo: Repo, pull: PullDetail, profile: Profile, file: string, worktree = true): string {
     const how = profile.reviewSkill
-        ? `Review PR #${pull.number} "${pull.title}" in ${repoSlug(repo)} with \`/${profile.reviewSkill}\`: the worktree is already on the PR branch, so call it without arguments unless it requires the PR number (\`${pull.number}\`).`
+        ? worktree
+            ? `Review PR #${pull.number} "${pull.title}" in ${repoSlug(repo)} with \`/${profile.reviewSkill}\`: the worktree is already on the PR branch, so call it without arguments unless it requires the PR number (\`${pull.number}\`).`
+            : `Review PR #${pull.number} "${pull.title}" in ${repoSlug(repo)} with \`/${profile.reviewSkill}\`, passing it the PR number (\`${pull.number}\`) if it accepts one. If the skill wants to check out the branch, skip that step (see below).`
         : `Review PR #${pull.number} "${pull.title}" in ${repoSlug(repo)}: bugs, security, consistency with the rest of the code, repository conventions, tests.`;
+    const where = worktree
+        ? `You are in a worktree on the PR branch (\`${pull.headRefName}\`, commit \`${pull.headRefOid.slice(0, 10)}\`): read whole files, not just the diff.`
+        : `There is no worktree for this PR: you are in the main checkout, which is **not** on the PR branch. The PR commit \`${pull.headRefOid}\` has been fetched: get the diff with \`gh pr diff ${pull.number}\` (or \`git diff origin/${pull.baseRefName}...${pull.headRefOid.slice(0, 10)}\`), and read whole files at the PR version with \`git show ${pull.headRefOid.slice(0, 10)}:<path>\` (\`git grep <pattern> ${pull.headRefOid.slice(0, 10)}\` to search), not with Read on the checkout, which has other versions. Do not check out, switch or reset anything, and do not run the tests: if they are really needed, say so and I will create a worktree.`;
     return [
         how,
         '',
-        `You are in a worktree on the PR branch (\`${pull.headRefName}\`, commit \`${pull.headRefOid.slice(0, 10)}\`): read whole files, not just the diff.`,
+        where,
         '',
         '**Do not publish anything on GitHub** (no `gh api`, no `gh pr review`), even if the skill suggests it: the app publishes itself after a human read-through.',
         '',
@@ -283,6 +292,12 @@ export async function publishReview(repo: Repo, prNumber: number): Promise<Revie
             throw new Error(`GitHub rejected the review: ${message}`);
         }
         const response = JSON.parse(result.stdout) as { html_url?: string };
+        // Gardés pour les consignes du dépôt (voir guide.ts) : ce que je relève chez les autres vaut aussi pour les agents.
+        insertFeedback(
+            repo.id,
+            { runId: null, prNumber, origin: 'published' },
+            state.drafts.map((d) => ({ path: d.path, line: d.line, startLine: d.startLine, side: d.side, body: d.body, label: d.label, source: d.source, code: codeAt(files, d) })),
+        );
         clearDrafts(repo.id, prNumber);
         forgetPull(repo, prNumber);
         saveReviewRow(repo.id, prNumber, { body: '', publishedAt: new Date().toISOString(), publishedUrl: response.html_url ?? pull.url });

@@ -1,6 +1,6 @@
 import { mkdir, stat } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { findImplementRunByBranch, findPrRun, getRun, insertRun, listRunsForPr } from './db.js';
+import { findImplementRunByBranch, findPrRun, getRepo, getRun, insertRun, listRunsForPr, updateRun } from './db.js';
 import { addWorktree, ensureWorktreesExcluded, git, gitOk, listWorktrees, worktreeStatus } from './git.js';
 import { pullRequestForBranch } from './github.js';
 import { loadProfile, type Profile } from './profiles.js';
@@ -8,6 +8,7 @@ import { Progress } from './progress.js';
 import { getPull, openThreadsAsPrompt } from './pulls.js';
 import { delegatedReviewPrompt, reviewFile, reviewPrompt } from './review.js';
 import { chatBranch } from './implement.js';
+import { moveTranscript, requireIdle } from './transform.js';
 import { sessions } from './sessions/manager.js';
 import { isImplementation, type PullDetail, type PullDetailResponse, type Repo, type Run } from '../shared/protocol.js';
 
@@ -67,9 +68,19 @@ const STEPS = {
     update: 'Updating the existing worktree',
     fetch: 'Fetching the branch',
     add: 'Creating the worktree (checking out files)',
+    commit: 'Fetching the PR commit (no worktree)',
     session: 'Starting the Claude session',
     review: 'Sending the review request',
+    move: 'Moving the conversation to the worktree',
 };
+
+/**
+ * Onglet sans worktree : rapatrie le dernier commit de la PR (objets seulement, aucune branche locale ni
+ * checkout touchés) et la base à jour, pour que la session lise la PR avec `git show <commit>:<chemin>`.
+ */
+async function fetchPrCommit(repo: Repo, pull: PullDetail): Promise<void> {
+    await git(repo.path, ['fetch', 'origin', `pull/${pull.number}/head`, pull.baseRefName]);
+}
 
 export async function prDetail(repo: Repo, number: number): Promise<PullDetailResponse> {
     const pull = await getPull(repo, number);
@@ -83,23 +94,34 @@ export async function prDetail(repo: Repo, number: number): Promise<PullDetailRe
 export async function startReview(repo: Repo, run: Run, progress = new Progress(undefined)): Promise<void> {
     if (run.prNumber === null) throw new Error('this tab is not a PR tab');
     const [pull, profile] = await Promise.all([getPull(repo, run.prNumber), loadProfile(repo)]);
-    await fastForward(run.cwd, pull).catch(() => undefined);
+    const inWorktree = run.worktree !== null;
+    await (inWorktree ? fastForward(run.cwd, pull) : fetchPrCommit(repo, pull)).catch(() => undefined);
     await sessions.open(run.id);
     const own = isImplementation(run);
-    progress.step(STEPS.review, `${profile.reviewSkill ? `skill /${profile.reviewSkill}` : 'generic review (no skill selected)'}${own ? ', by a fresh subagent' : ''}`);
-    const prompt = reviewPrompt(repo, pull, profile, reviewFile(repo, run.prNumber));
+    progress.step(STEPS.review, `${profile.reviewSkill ? `skill /${profile.reviewSkill}` : 'generic review (no skill selected)'}${own ? ', by a fresh subagent' : ''}${inWorktree ? '' : ', without a worktree'}`);
+    const prompt = reviewPrompt(repo, pull, profile, reviewFile(repo, run.prNumber), inWorktree);
     // L'onglet qui a écrit le code ne se relit pas lui-même : un sous-agent sans son contexte s'en charge.
     await sessions.prompt(run.id, own ? delegatedReviewPrompt(prompt) : prompt);
 }
 
+export interface OpenPrOptions {
+    review: boolean;
+    /**
+     * Sort la branche dans un worktree (pour lancer les tests, modifier le code). Sans lui, la session
+     * tourne dans le checkout principal, en lecture seule (la branche déjà sortie quelque part sert quand même).
+     */
+    worktree?: boolean | undefined;
+    opId?: string | undefined;
+}
+
 /**
- * Ouvre (ou rouvre) l'onglet d'une PR : worktree sur sa branche, session Claude dedans. Avec
- * `review`, la review démarre tout de suite.
+ * Ouvre (ou rouvre) l'onglet d'une PR : session Claude, dans le worktree de sa branche s'il existe ou
+ * si `worktree` le demande, sinon dans le checkout principal. Avec `review`, la review démarre tout de suite.
  */
-export async function openPr(repo: Repo, number: number, options: { review: boolean; opId?: string | undefined }): Promise<Run> {
+export async function openPr(repo: Repo, number: number, options: OpenPrOptions): Promise<Run> {
     const progress = new Progress(options.opId);
     return progress.run(async () => {
-        const run = await openPrRun(repo, number, progress, options.review);
+        const run = await openPrRun(repo, number, progress, options.review, options.worktree === true);
         if (options.review) await startReview(repo, run, progress);
         return getRun(run.id) ?? run;
     });
@@ -115,7 +137,7 @@ async function implementRunForPr(repo: Repo, number: number): Promise<Run | unde
     return run?.worktree && (await exists(run.worktree)) ? run : undefined;
 }
 
-async function openPrRun(repo: Repo, number: number, progress: Progress, review: boolean): Promise<Run> {
+async function openPrRun(repo: Repo, number: number, progress: Progress, review: boolean, withWorktree: boolean): Promise<Run> {
     // Une review veut un contexte neuf (relecture à froid) : elle garde son propre onglet.
     const own = review ? undefined : await implementRunForPr(repo, number);
     if (own) {
@@ -125,31 +147,77 @@ async function openPrRun(repo: Repo, number: number, progress: Progress, review:
         return getRun(own.id) ?? own;
     }
     const existing = findPrRun(repo.id, number);
-    let run: Run;
-    if (existing && (await exists(existing.cwd))) {
+    if (existing && (await exists(existing.cwd)) && (existing.worktree === null || (await exists(existing.worktree)))) {
+        // Onglet déjà ouvert sans worktree, rouvert « avec worktree » : il le gagne en gardant sa conversation.
+        if (withWorktree && existing.worktree === null) return attachWorktree(repo, existing, progress, [...(review ? [STEPS.review] : [])]);
         progress.plan([STEPS.session, ...(review ? [STEPS.review] : [])]);
-        run = existing;
         progress.step(STEPS.session);
-        await sessions.open(run.id);
-    } else {
-        progress.plan([STEPS.pull, STEPS.update, STEPS.fetch, STEPS.add, STEPS.session, ...(review ? [STEPS.review] : [])]);
-        progress.step(STEPS.pull);
-        const [pull, profile] = await Promise.all([getPull(repo, number), loadProfile(repo)]);
-        const worktree = await prWorktree(repo, profile, pull, progress);
-        run = insertRun({
-            repoId: repo.id,
-            type: 'pr',
-            cwd: worktree.path,
-            title: `PR #${number} ${pull.title}`.slice(0, 60),
-            prNumber: number,
-            branch: worktree.branch,
-            baseBranch: pull.baseRefName,
-            worktree: worktree.path,
-        });
-        progress.step(STEPS.session);
-        await sessions.open(run.id);
+        await sessions.open(existing.id);
+        return existing;
     }
+    progress.plan([STEPS.pull, ...(withWorktree ? [STEPS.update, STEPS.fetch, STEPS.add] : [STEPS.commit]), STEPS.session, ...(review ? [STEPS.review] : [])]);
+    progress.step(STEPS.pull);
+    const [pull, profile] = await Promise.all([getPull(repo, number), loadProfile(repo)]);
+    // Sans worktree demandé, celui où la branche est déjà sortie (issue implémentée ici, PR déjà relue) sert quand même.
+    const checkedOut = withWorktree ? undefined : (await listWorktrees(repo.path).catch(() => [])).find((w) => w.path !== repo.path && w.branch === localBranch(pull));
+    let worktree: { path: string; branch: string } | null;
+    if (withWorktree || checkedOut) {
+        worktree = await prWorktree(repo, profile, pull, progress);
+        progress.skip(STEPS.commit);
+    } else {
+        progress.step(STEPS.commit, `git fetch origin pull/${number}/head`);
+        await fetchPrCommit(repo, pull).catch(() => undefined);
+        worktree = null;
+    }
+    const run = insertRun({
+        repoId: repo.id,
+        type: 'pr',
+        cwd: worktree?.path ?? repo.path,
+        title: `PR #${number} ${pull.title}`.slice(0, 60),
+        prNumber: number,
+        branch: worktree?.branch ?? localBranch(pull),
+        baseBranch: pull.baseRefName,
+        worktree: worktree?.path ?? null,
+    });
+    progress.step(STEPS.session);
+    await sessions.open(run.id);
     return run;
+}
+
+/**
+ * Donne un worktree à un onglet de PR ouvert sans : branche sortie (comme à l'ouverture « avec
+ * worktree »), puis la session est reprise dedans (transcript déplacé), sans les garde-fous de lecture seule.
+ */
+async function attachWorktree(repo: Repo, run: Run, progress: Progress, after: string[] = []): Promise<Run> {
+    if (run.type !== 'pr' || run.prNumber === null) throw new Error('this tab is not a PR tab');
+    if (run.worktree !== null) return run;
+    requireIdle(run);
+    progress.plan([STEPS.pull, STEPS.update, STEPS.fetch, STEPS.add, STEPS.move, STEPS.session, ...after]);
+    progress.step(STEPS.pull);
+    const [pull, profile] = await Promise.all([getPull(repo, run.prNumber), loadProfile(repo)]);
+    const worktree = await prWorktree(repo, profile, pull, progress);
+
+    // La session repart dans un autre répertoire, avec d'autres garde-fous et consignes : on la ferme.
+    sessions.close(run.id);
+    progress.step(STEPS.move, worktree.path);
+    if (run.sessionId) await moveTranscript(run.sessionId, run.cwd, worktree.path);
+    updateRun(run.id, { cwd: worktree.path, worktree: worktree.path, branch: worktree.branch });
+    sessions.notifyRun(run.id);
+    progress.step(STEPS.session);
+    await sessions.open(run.id);
+    return getRun(run.id) ?? run;
+}
+
+/** « Créer le worktree » depuis un onglet de PR ouvert sans. */
+export function createPrWorktree(runId: number, opId: string | undefined): Promise<Run> {
+    const progress = new Progress(opId);
+    return progress.run(async () => {
+        const run = getRun(runId);
+        if (!run) throw new Error('tab not found');
+        const repo = run.repoId !== null ? getRepo(run.repoId) : undefined;
+        if (!repo) throw new Error('repository not found for this tab');
+        return attachWorktree(repo, run, progress);
+    });
 }
 
 /** Envoie au chat d'un onglet les commentaires de review non résolus de la PR de sa branche. */

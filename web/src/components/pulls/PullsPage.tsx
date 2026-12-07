@@ -51,13 +51,16 @@ function PullRow({ pull, repoId, run, selected, onClick }: { pull: PullSummary; 
     );
 }
 
-/** Ouvre l'onglet de la PR (worktree, session), avec ou sans review par le skill du profil. */
-function useOpenPull(): { busy: boolean; open: (repoId: number, number: number, review: boolean) => Promise<void> } {
+/**
+ * Ouvre l'onglet de la PR (session), avec ou sans review par le skill du profil. Sans `worktree`, la
+ * session tourne dans le checkout principal en lecture seule (ou dans le worktree de la branche s'il existe déjà).
+ */
+function useOpenPull(): { busy: boolean; open: (repoId: number, number: number, review: boolean, worktree?: boolean) => Promise<void> } {
     // En arrière-plan (dock en bas à gauche) : seul le bouton de cette PR est grisé (voir `pullKey`).
-    const open = async (repoId: number, number: number, review: boolean): Promise<void> => {
+    const open = async (repoId: number, number: number, review: boolean, worktree = false): Promise<void> => {
         const stayed = viewAtStart();
         try {
-            const run = await withProgress(review ? `Reviewing PR #${number}` : `Opening PR #${number}`, (opId) => api.openPull(repoId, number, review, opId), { keys: [pullKey(repoId, number)] });
+            const run = await withProgress(review ? `Reviewing PR #${number}` : `Opening PR #${number}`, (opId) => api.openPull(repoId, number, review, opId, worktree), { keys: [pullKey(repoId, number)] });
             revealRun(run, stayed, `PR #${number}`);
         } catch {
             // L'erreur reste affichée dans le dock.
@@ -68,7 +71,7 @@ function useOpenPull(): { busy: boolean; open: (repoId: number, number: number, 
 
 const pullKey = (repoId: number, number: number): string => `pull:${repoId}:${number}`;
 
-function PullDetailPane({ repoId, number, live, busy: pageBusy, onOpen }: { repoId: number; number: number; live: Run | undefined; busy: boolean; onOpen: (review: boolean) => void }): ReactElement {
+function PullDetailPane({ repoId, number, live, busy: pageBusy, onOpen }: { repoId: number; number: number; live: Run | undefined; busy: boolean; onOpen: (review: boolean, worktree?: boolean) => void }): ReactElement {
     const busy = useBusy(pullKey(repoId, number)) || pageBusy;
     const [detail, setDetail] = useState<PullDetailResponse | undefined>();
     const [error, setError] = useState<string | undefined>();
@@ -92,11 +95,26 @@ function PullDetailPane({ repoId, number, live, busy: pageBusy, onOpen }: { repo
     const archived = detail.runs.filter((r) => r.archived && r.type === 'pr');
     const { pull, worktree } = detail;
 
+    // Sans worktree par défaut (lecture du diff, review) ; celui de la branche sert s'il existe déjà.
+    const where = worktree ? 'in the existing worktree of the branch' : 'without a worktree (read-only, in the main checkout)';
     const reviewButton = (primary: boolean): ReactElement => (
-        <button className={primary ? 'primary' : ''} disabled={busy} onClick={() => onOpen(true)} title={`Worktree on the PR branch, a Claude session, and a review by the profile's skill (nothing is published)${primary ? ' (Enter from the list)' : ''}`}>
+        <button className={primary ? 'primary' : ''} disabled={busy} onClick={() => onOpen(true)} title={`A Claude session ${where} and a review by the profile's skill (nothing is published)${primary ? ' (Enter from the list)' : ''}`}>
             Review
         </button>
     );
+    // Ouvrir avec un worktree : pour lancer les tests ou modifier le code (inutile s'il existe déjà, ou si l'onglet en a un).
+    const worktreeMenu =
+        worktree || live?.worktree ? null : (
+            <Menu icon="more" title="Open with a worktree (to run the tests or change the code)">
+                <MenuLabel>With a worktree on the PR branch</MenuLabel>
+                <button role="menuitem" disabled={busy} onClick={() => onOpen(true, true)} title="Checks out the branch in a worktree, then reviews (the reviewer can run the tests)">
+                    Review in a worktree
+                </button>
+                <button role="menuitem" disabled={busy} onClick={() => onOpen(false, true)} title={live ? 'The open tab gets a worktree and its conversation continues there' : 'Checks out the branch in a worktree, with a chat in it'}>
+                    {live ? 'Open tab with a worktree' : 'Chat in a worktree'}
+                </button>
+            </Menu>
+        );
     const skillMenu = (
         <Menu icon="settings" title="Repository review skill" closeOnClick={false} keepMounted>
             <MenuLabel>Repository review skill</MenuLabel>
@@ -119,14 +137,16 @@ function PullDetailPane({ repoId, number, live, busy: pageBusy, onOpen }: { repo
                             </button>
                             {reviewButton(false)}
                             {skillMenu}
+                            {worktreeMenu}
                         </>
                     ) : (
                         <>
                             {reviewButton(true)}
                             {skillMenu}
-                            <button disabled={busy} onClick={() => onOpen(false)} title="Worktree on the PR branch with a chat in it, to ask questions about the code">
+                            <button disabled={busy} onClick={() => onOpen(false)} title={`A chat about the PR ${where}, to read the diff and ask questions about the code`}>
                                 {archived.length ? 'Resume chat' : 'Chat about the PR'}
                             </button>
+                            {worktreeMenu}
                         </>
                     )}
                     <button disabled={busy} onClick={() => openNewIntent({ intent: 'investigation', repoId, prNumber: number })} title="Investigate a problem related to the PR (prod or prelive), read-only, in its worktree if there is one; the report is posted on its issue (otherwise on the PR)">
@@ -148,7 +168,7 @@ function PullDetailPane({ repoId, number, live, busy: pageBusy, onOpen }: { repo
                             <BrunoButton repoId={repoId} path={worktree.path} />
                         </OpenMenu>
                     ) : (
-                        <NoWorktreeMenu hint="created by “Review” or “Chat about the PR”" />
+                        <NoWorktreeMenu hint="open the PR “with a worktree” (⋯ menu), or create it from the PR tab" />
                     )}
                 </>
             }
@@ -301,7 +321,7 @@ export function PullsPage(): ReactElement {
                             number={selected.number}
                             live={prRun(selected.repoId, selected.number)}
                             busy={busy}
-                            onOpen={(review) => void open(selected.repoId, selected.number, review)}
+                            onOpen={(review, worktree) => void open(selected.repoId, selected.number, review, worktree)}
                         />
                     </ResizablePane>
                 )}

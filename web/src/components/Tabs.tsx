@@ -22,12 +22,13 @@ export const RUN_ICON: Record<RunType, IconName> = {
 };
 
 /** Libellé de l'intention d'un chat. */
-export const INTENT_LABEL: Record<RunIntent, string> = { investigation: 'investigation', question: 'question' };
+export const INTENT_LABEL: Record<RunIntent, string> = { investigation: 'investigation', question: 'question', guide: 'coding guide' };
 
 /** Icône d'un onglet : celle de son intention (investigation, question), sinon celle de son type. */
 export function runIcon(run: Run): IconName {
     if (run.intent === 'investigation') return 'investigate';
     if (run.intent === 'question') return 'question';
+    if (run.intent === 'guide') return 'spec';
     return RUN_ICON[run.type];
 }
 
@@ -40,8 +41,13 @@ export function intentClass(run: Run): string {
 /** Pastille de l'intention dans l'en-tête d'un onglet : « Investigation · prod », « Question ». */
 export function IntentBadge({ run }: { run: Run }): ReactElement | null {
     if (!run.intent) return null;
-    const label = run.intent === 'investigation' ? `Investigation${run.env ? ` · ${run.env}` : ''}` : 'Question';
-    const title = run.intent === 'investigation' ? `Read-only, ${run.env ?? 'prod'} MCP servers only; ends with a report` : 'Read-only, low effort';
+    const label = run.intent === 'investigation' ? `Investigation${run.env ? ` · ${run.env}` : ''}` : run.intent === 'guide' ? 'Coding guide' : 'Question';
+    const title =
+        run.intent === 'investigation'
+            ? `Read-only, ${run.env ?? 'prod'} MCP servers only; ends with a report`
+            : run.intent === 'guide'
+              ? 'Turns your review comments into the coding guide of the repository; writes only the guide file'
+              : 'Read-only, low effort';
     return (
         <span className={`intent-badge ${intentClass(run)}`} title={title}>
             {label}

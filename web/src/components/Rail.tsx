@@ -56,7 +56,7 @@ function usePaneOf(runId: number): number {
 }
 
 /** Ferme un onglet : il disparaît du rail, la session reste reprenable. */
-async function closeRun(run: Run): Promise<void> {
+export async function closeRun(run: Run): Promise<void> {
     const { removeRun, notify, home } = useStore.getState();
     try {
         await api.deleteRun(run.id);
@@ -65,15 +65,15 @@ async function closeRun(run: Run): Promise<void> {
         notify(String(error));
         return;
     }
-    // Commencé et pas marqué fait : il revient dans « À faire » de l'accueil, sauf si c'est fini.
+    // Commencé : le serveur l'a passé dans « Fait » sur l'accueil. On propose de le remettre à faire.
     if (!run.firstPromptAt && !run.sessionId) return;
     const item = home?.find((i) => i.runId === run.id);
     if (item?.column === 'done') return;
     const key = item?.key ?? `run:${run.id}`;
-    notify(`“${item?.title ?? run.title}” is back in “To do” on the home page.`, {
+    notify(`“${item?.title ?? run.title}” moved to “Done” on the home page.`, {
         kind: 'info',
         key: `home-closed-${run.id}`,
-        action: { label: 'Mark done', run: () => void api.patchHomeItem(key, { column: 'done' }).catch((e: unknown) => notify(String(e))) },
+        action: { label: 'Undo', run: () => void api.patchHomeItem(key, { column: 'todo' }).catch((e: unknown) => notify(String(e))) },
     });
 }
 
@@ -330,7 +330,7 @@ function TabItem({ run, index, collapsed, editing, menuOpen, dragging, drop, onE
                     >
                         <Icon name="more" size={13} />
                     </button>
-                    <button className="rail-tab-close icon-button" onClick={() => void closeRun(run)} title="Close tab (the session can still be resumed)" aria-label={`Close ${run.title}`}>
+                    <button className="rail-tab-close icon-button" onClick={() => void closeRun(run)} title={`Close tab (${ALT}W) — the session can still be resumed`} aria-label={`Close ${run.title}`}>
                         <Icon name="x" size={13} />
                     </button>
                 </span>

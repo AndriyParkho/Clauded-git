@@ -12,8 +12,9 @@ import type { BatchItem, HomeItem, HomeKind, Repo, Run } from '../../../../share
 import { retryAction, useRetry } from '../ErrorBox';
 
 /**
- * Page Accueil (SPEC-accueil.md, phase 1) : noter une tâche en une phrase (un modèle léger la classe),
- * voir ce qui est à faire, en cours et fait. Un clic ouvre ce que l'élément désigne.
+ * Page Accueil (SPEC-accueil.md) : noter une tâche en une phrase (un modèle léger la classe), voir ce
+ * qui est à faire (dont les reviews relevées sur GitHub), en cours et fait. Un clic ouvre ce que
+ * l'élément désigne.
  */
 
 export const KIND_LABEL: Record<HomeKind, string> = {
@@ -40,6 +41,8 @@ const KIND_ICON: Record<HomeKind, IconName> = {
 
 const KINDS = Object.keys(KIND_LABEL) as HomeKind[];
 const REPOS_KEY = 'clauded.home.repos';
+/** À l'ouverture de la page, le relevé GitHub n'est relancé que s'il a plus de 5 min. */
+const GITHUB_MAX_AGE_MS = 5 * 60_000;
 
 function ago(iso: string): string {
     const minutes = Math.round((Date.now() - Date.parse(iso)) / 60_000);
@@ -91,6 +94,23 @@ function RepoPicker({ value, onChange, repos }: { value: number[]; onChange: (id
                 <span className="home-check">{value.length === 0 ? '✓' : ''}</span>
                 None (personal todo)
             </button>
+        </Menu>
+    );
+}
+
+/** Dépôts dont les reviews à faire sont relevées sur GitHub (aucun par défaut). */
+function ReviewRepos({ value, repos, onChange }: { value: number[]; repos: Repo[]; onChange: (ids: number[]) => void }): ReactElement {
+    const toggle = (id: number): void => onChange(value.includes(id) ? value.filter((v) => v !== id) : [...value, id]);
+    const shown = repos.filter((r) => r.owner);
+    return (
+        <Menu label={value.length === 0 ? 'GitHub: no repository' : `GitHub: ${reposText(value, repos)}`} title="Repositories read on GitHub: PRs to review, and ready issues assigned to you" closeOnClick={false} small>
+            <MenuLabel>Read PRs to review and assigned issues of</MenuLabel>
+            {shown.map((repo) => (
+                <button key={repo.id} role="menuitemcheckbox" aria-checked={value.includes(repo.id)} onClick={() => toggle(repo.id)}>
+                    <span className="home-check">{value.includes(repo.id) ? '✓' : ''}</span>
+                    {repoLabel(repo)}
+                </button>
+            ))}
         </Menu>
     );
 }
@@ -280,10 +300,20 @@ function ItemRow({ item, run, repos }: { item: HomeItem; run: Run | undefined; r
                     <span className="home-item-title">{item.title}</span>
                     <span className="home-item-meta">
                         {run && <TabDot run={run} />}
-                        <span>{KIND_LABEL[item.kind]}</span>
+                        <span>{item.review ? 'Review' : KIND_LABEL[item.kind]}</span>
+                        {item.review && <span>by @{item.review.author}</span>}
                         {item.env && item.kind === 'investigation' && <span className={`home-env env-${item.env}`}>{item.env}</span>}
                         {item.repoIds.length > 0 && <span>{reposText(item.repoIds, repos)}</span>}
                         {ref && <span>{ref}</span>}
+                        {item.review?.issues
+                            .filter((i) => i.status)
+                            .map((i) => (
+                                <span key={`${i.otherRepo ?? ''}#${i.number}`} className="home-status" title={`${i.otherRepo ?? ''}#${i.number} ${i.title}`}>
+                                    {i.otherRepo ?? ''}#{i.number} · {i.status}
+                                </span>
+                            ))}
+                        {item.review?.requested && <span className="home-requested">review requested</span>}
+                        {item.assigned && <span className="home-status">{item.assigned.status}</span>}
                         {item.draft && <span title={item.draft.slice(0, 400)}>✎ draft</span>}
                         {resumable && <span>tab closed · resume</span>}
                         <span className="home-ago">{ago(item.column === 'done' && item.doneAt ? item.doneAt : item.updatedAt)}</span>
@@ -321,6 +351,11 @@ function ItemRow({ item, run, repos }: { item: HomeItem; run: Run | undefined; r
                 </span>
             )}
             <span className="home-item-actions">
+                {(item.source === 'review' || item.source === 'assigned') && item.column !== 'done' && (
+                    <button className="small" onClick={() => void act(() => api.patchHomeItem(item.key, { hidden: !item.hidden }))} title={item.hidden ? 'Show it again' : item.source === 'review' ? 'Hide this review (it only comes back if a review is requested from you again)' : 'Hide this issue'}>
+                        {item.hidden ? '↺' : '✕'}
+                    </button>
+                )}
                 {item.column === 'done' ? (
                     <button className="small" onClick={() => void act(() => api.patchHomeItem(item.key, { column: 'todo' }))} title="Reopen">
                         ↺
@@ -334,6 +369,17 @@ function ItemRow({ item, run, repos }: { item: HomeItem; run: Run | undefined; r
                     {item.source === 'note' && <button onClick={() => setEditing(true)}>Edit…</button>}
                     {item.column !== 'doing' && item.column !== 'done' && <button onClick={() => void act(() => api.patchHomeItem(item.key, { column: 'doing' }))}>Move to in progress</button>}
                     {item.column === 'doing' && <button onClick={() => void act(() => api.patchHomeItem(item.key, { column: 'todo' }))}>Move back to to do</button>}
+                    {(item.review ?? item.assigned) && (
+                        <>
+                            <MenuSeparator />
+                            <a href={(item.review ?? item.assigned)?.url} target="_blank" rel="noreferrer" role="menuitem">
+                                Open on GitHub
+                            </a>
+                            <button onClick={() => void act(() => api.patchHomeItem(item.key, { hidden: !item.hidden }))}>
+                                {item.hidden ? 'Show it again' : item.review ? 'Hide this review' : 'Hide this issue'}
+                            </button>
+                        </>
+                    )}
                     {item.source === 'note' && (
                         <>
                             <MenuSeparator />
@@ -531,6 +577,31 @@ export function HomePage(): ReactElement {
     const queue = useStore((s) => s.batch);
     const repos = allRepos.filter((r) => r.enabled);
     const [showDone, setShowDone] = useState(false);
+    const [showHidden, setShowHidden] = useState(false);
+    const github = useStore((s) => s.homeGithub);
+    const setGithub = useStore((s) => s.setHomeGithub);
+
+    // Relevé GitHub (reviews à faire) : à l'ouverture de la page s'il date de plus de 5 min.
+    useEffect(() => {
+        if (!connected) return;
+        api.refreshHome(GITHUB_MAX_AGE_MS)
+            .then(setGithub)
+            .catch((e: unknown) => notify(String(e), { key: 'home-github' }));
+    }, [connected, setGithub, notify]);
+    const chooseReviewRepos = (ids: number[]): void => {
+        api.setReviewRepos(ids)
+            .then((status) => {
+                setGithub(status);
+                // Un dépôt ajouté : ses reviews tout de suite.
+                if (ids.some((id) => !(github?.repoIds ?? []).includes(id))) refresh();
+            })
+            .catch((e: unknown) => notify(String(e), { key: 'home-github' }));
+    };
+    const refresh = (): void => {
+        api.refreshHome()
+            .then(setGithub)
+            .catch((e: unknown) => notify(String(e), { key: 'home-github' }));
+    };
 
     // Chargement, et rechargement après une reconnexion (les messages `home` manqués).
     const [attempt, retry] = useRetry();
@@ -542,7 +613,10 @@ export function HomePage(): ReactElement {
     }, [connected, setHome, notify, attempt, retry]);
 
     const runs = new Map(openRuns.map((r) => [r.id, r]));
-    const list = items ?? [];
+    const everything = items ?? [];
+    // Reviews masquées : hors des colonnes, listées à part sur demande.
+    const hidden = everything.filter((i) => i.hidden && i.column !== 'done');
+    const list = everything.filter((i) => !i.hidden);
     const all = projects(list, queue);
     const todo = list.filter((i) => i.column === 'todo');
     const doing = list.filter((i) => i.column === 'doing');
@@ -553,7 +627,23 @@ export function HomePage(): ReactElement {
 
     return (
         <div className="page home-page">
-            <h2>Home</h2>
+            <div className="home-head">
+                <h2>Home</h2>
+                <span className="spacer" />
+                {github?.errors.length ? (
+                    <span className="home-github-error" title={github.errors.join('\n')}>
+                        ⚠︎ {github.errors[0]}
+                        {github.errors.length > 1 ? ` (+${github.errors.length - 1})` : ''}
+                    </span>
+                ) : null}
+                <span className="muted home-github-at" title={github?.remaining != null ? `${github.remaining} GitHub API points left` : undefined}>
+                    {github?.running ? 'Reading GitHub…' : github?.at ? `GitHub read ${ago(github.at)}${ago(github.at) === 'just now' ? '' : ' ago'}` : ''}
+                </span>
+                <ReviewRepos value={github?.repoIds ?? []} repos={repos} onChange={chooseReviewRepos} />
+                <button className="small" onClick={refresh} disabled={github?.running || !github?.repoIds.length} title="Read the PRs to review and the assigned issues on GitHub again">
+                    Refresh GitHub
+                </button>
+            </div>
             <NoteInput repos={repos} />
             {items === null ? (
                 <p className="muted">Loading…</p>
@@ -561,6 +651,14 @@ export function HomePage(): ReactElement {
                 <div className={`home-columns ${showDone ? 'with-done' : ''}`}>
                     <div className="home-column">
                         <h3>To do</h3>
+                        <Group title="Reviews to do" items={todo.filter((i) => i.source === 'review').sort(recent)} runs={runs} repos={repos} all={all} />
+                        <Group title="Assigned to me, not started" items={todo.filter((i) => i.source === 'assigned').sort(recent)} runs={runs} repos={repos} all={all} />
+                        {hidden.length > 0 && (
+                            <button className="home-group-toggle home-hidden-toggle muted" onClick={() => setShowHidden(!showHidden)} aria-expanded={showHidden}>
+                                {showHidden ? '▾' : '▸'} Show hidden ({hidden.length})
+                            </button>
+                        )}
+                        {showHidden && <Group title="Hidden" items={hidden.sort(recent)} runs={runs} repos={repos} all={all} />}
                         <Group title="Notes" items={todo.filter((i) => i.source === 'note').sort(recent)} runs={runs} repos={repos} all={all} />
                         <Group title="Closed tabs, not finished" items={todo.filter((i) => i.source === 'run').sort(recent)} runs={runs} repos={repos} all={all} />
                         <Group title="Queued (batches)" items={[]} queued={queue} runs={runs} repos={repos} all={all} />

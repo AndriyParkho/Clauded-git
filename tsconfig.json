@@ -13,5 +13,5 @@
         "esModuleInterop": true,
         "resolveJsonModule": true
     },
-    "include": ["spike/**/*.ts", "server/**/*.ts", "shared/**/*.ts"]
+    "include": ["spike/**/*.ts", "server/**/*.ts", "shared/**/*.ts", "electron/**/*.ts"]
 }

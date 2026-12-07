@@ -60,6 +60,8 @@ export interface SessionParams {
      * les serveurs, comme Claude Code.
      */
     onlyMcp?: Record<string, McpServerConfig> | undefined;
+    /** Serveurs MCP fournis par l'app (outils propres à l'app), en plus des autres. */
+    appMcp?: Record<string, McpServerConfig> | undefined;
     includePartialMessages?: boolean;
     maxTurns?: number;
     abortController?: AbortController;
@@ -89,8 +91,9 @@ export function sessionOptions(params: SessionParams): Options {
     if (params.resume) options.resume = params.resume;
     if (params.model) options.model = params.model;
     if (params.effort) options.effort = params.effort;
+    if (params.appMcp) options.mcpServers = params.appMcp;
     if (params.onlyMcp) {
-        options.mcpServers = params.onlyMcp;
+        options.mcpServers = { ...params.onlyMcp, ...params.appMcp };
         options.strictMcpConfig = true;
         options.settings = { disableClaudeAiConnectors: true };
     }

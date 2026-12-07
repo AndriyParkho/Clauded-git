@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { basename, resolve } from 'node:path';
 import { cancelItem, forceStart, startBatch, type BatchRequest } from './batch.js';
-import { archiveRun, deleteDraft, deleteDrafts, deleteRepo, moveDrafts, getRepo, getRun, insertDraft, insertRun, listBatchItems, listRepos, listRuns, listSpecRuns, saveReviewRow, updateDraft, updateRepo, updateRun } from './db.js';
+import { archiveRun, deleteDraft, deleteDrafts, deleteFeedback, listRunFeedback, deleteRepo, moveDrafts, getRepo, getRun, insertDraft, insertRun, listBatchItems, listRepos, listRuns, listSpecRuns, saveReviewRow, updateDraft, updateRepo, updateRun } from './db.js';
 import { ARTIFACT_CSP, listArtifacts, readArtifact } from './artifacts.js';
 import { runLinks } from './links.js';
 import { brunoState, switchBruno } from './bruno.js';
@@ -11,15 +11,17 @@ import { lastEnglishReview, reviewEnglish } from './english.js';
 import { commitAndPush } from './commit.js';
 import { jobOutputForPrompt } from './joblog.js';
 import { createNote, deleteItem, listHomeItems, onRunArchived, openItem, patchItem, reclassify } from './home.js';
+import { githubStatus, refreshGithub, setReviewRepos } from './homeReviews.js';
 import { ISSUES_TTL_MS, issuesCache, pullsCache } from './listCache.js';
 import { savedAnalysis, saveEdits } from './dependencies.js';
 import { diffAgainstBase } from './git.js';
 import { listIssues, pullRequestForBranch } from './github.js';
-import { chatBranch, existingBranchForIssue, issueBranch, issueDetail, startBranchChat, mergeBaseInto, mergeIntegration, pullBranch, resumeIssueSession, runInstall, runMergeSource, runProfileCommand, runBase, runProjects, runShell, runWorktreeInfo, startImplement, startIssueChat, startMergeResolution } from './implement.js';
+import { chatBranch, existingBranchForIssue, issueBranch, issueDetail, startBranchChat, mergeBaseInto, mergeIntegration, pullBranch, resumeIssueSession, runInstall, runMergeSource, runProfileCommand, runBase, runProjects, runShell, runWorktreeInfo, startImplement, syncRunBase, startIssueChat, startMergeResolution } from './implement.js';
 import { readReport, publishReport, startFix, startIntentChat, type NewIntentChat } from './investigation.js';
 import { jobs } from './jobs.js';
 import { openIn } from './open.js';
-import { openPr, prDetail, sendReviewComments, startReview } from './pr.js';
+import { guideState, recordFeedback, startGuideUpdate } from './guide.js';
+import { createPrWorktree, openPr, prDetail, sendReviewComments, startReview } from './pr.js';
 import { loadProfile, profilePath, saveProfile, type Profile } from './profiles.js';
 import { getPull, listPulls, pullDiff } from './pulls.js';
 import { addRepo, isDirectory, repoSessions, scanRepos } from './repos.js';
@@ -31,7 +33,7 @@ import { createPlanIssues, generatePlan, getPlan, importPlanFile, readSpec, spec
 import { broadcast } from './ws.js';
 import { memoryInfo, openMemoryFile } from './memory.js';
 import { implementationToPr, startImplementHere } from './transform.js';
-import type { BatchEdits, HomeItemPatch, IssueFilter, IssueState, NewHomeNote, OpenApp, PullFilter, Repo, RepoIssues, RepoPulls, ReviewDraft, ReviewEvent, ReviewState, RunType, SpecIssue } from '../shared/protocol.js';
+import type { BatchEdits, HomeItemPatch, IssueFilter, IssueState, NewHomeNote, NewStyleFeedback, OpenApp, PullFilter, Repo, RepoIssues, RepoPulls, ReviewDraft, ReviewEvent, ReviewState, RunType, SpecIssue } from '../shared/protocol.js';
 
 interface CreateRunBody {
     repoId?: number;
@@ -474,6 +476,14 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
 
     app.get('/api/home', async () => listHomeItems());
 
+    // Relevé GitHub (reviews à faire) : `maxAgeMs` le saute si le dernier passage est plus récent.
+    app.get('/api/home/github', async () => githubStatus());
+    app.post<{ Body: { maxAgeMs?: number } }>('/api/home/refresh', async (request) => {
+        await githubStatus(); // dépôts choisis à jour, même si le passage est sauté
+        return refreshGithub(request.body?.maxAgeMs);
+    });
+    app.put<{ Body: { repoIds?: number[] } }>('/api/home/review-repos', async (request) => setReviewRepos(request.body?.repoIds ?? []));
+
     app.post<{ Body: NewHomeNote }>('/api/home/notes', async (request, reply) => {
         try {
             return createNote(request.body ?? { text: '', repoIds: [] });
@@ -658,7 +668,9 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
         const branch = run.branch ?? (await chatBranch(repo, run));
         const number = run.prNumber ?? (branch ? (await pullRequestForBranch(repo, branch).catch(() => undefined))?.number : undefined);
         if (number === undefined) return { pull: null };
-        return { pull: await getPull(repo, number) };
+        const pull = await getPull(repo, number);
+        syncRunBase(run, pull);
+        return { pull };
     });
 
     app.post<{ Params: { id: string } }>('/api/runs/:id/review', async (request, reply) => {
@@ -736,10 +748,42 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
         return { ok: true };
     });
 
-    app.post<{ Params: { id: string; number: string }; Body: { review?: boolean; opId?: string } }>('/api/repos/:id/pulls/:number/open', async (request, reply) => {
+    app.post<{ Params: { id: string; number: string }; Body: { review?: boolean; worktree?: boolean; opId?: string } }>('/api/repos/:id/pulls/:number/open', async (request, reply) => {
         const repo = repoOr404(request.params.id, reply);
-        return repo && openPr(repo, Number(request.params.number), { review: Boolean(request.body?.review), opId: request.body?.opId });
+        return repo && openPr(repo, Number(request.params.number), { review: Boolean(request.body?.review), worktree: request.body?.worktree === true, opId: request.body?.opId });
     });
+
+    // Consignes du dépôt : commentaires de review gardés (avec les réponses de l'agent), mise à jour de la doc par un agent.
+    app.get<{ Params: { id: string } }>('/api/repos/:id/guide', async (request, reply) => {
+        const repo = repoOr404(request.params.id, reply);
+        return repo && guideState(repo);
+    });
+
+    /** Commentaires envoyés au chat d'un onglet, avec la réponse de l'agent à chacun. */
+    app.get<{ Params: { id: string } }>('/api/runs/:id/comments', async (request) => listRunFeedback(Number(request.params.id)));
+
+    app.post<{ Params: { id: string }; Body: { runId?: number; prNumber?: number | null; items?: NewStyleFeedback[] } }>('/api/repos/:id/guide/feedback', async (request, reply) => {
+        const repo = repoOr404(request.params.id, reply);
+        if (!repo) return;
+        const body = request.body ?? {};
+        const items = (body.items ?? []).filter((i) => typeof i?.path === 'string' && typeof i.line === 'number' && typeof i.body === 'string');
+        return { ids: recordFeedback(repo, { runId: body.runId ?? null, prNumber: body.prNumber ?? null, origin: 'fix' }, items) };
+    });
+
+    app.delete<{ Params: { id: string; feedbackId: string } }>('/api/repos/:id/guide/feedback/:feedbackId', async (request, reply) => {
+        const repo = repoOr404(request.params.id, reply);
+        if (!repo) return;
+        deleteFeedback(repo.id, Number(request.params.feedbackId));
+        return guideState(repo);
+    });
+
+    app.post<{ Params: { id: string }; Body: { all?: boolean; opId?: string } | undefined }>('/api/repos/:id/guide/update', async (request, reply) => {
+        const repo = repoOr404(request.params.id, reply);
+        return repo && startGuideUpdate(repo, { all: request.body?.all === true, opId: request.body?.opId });
+    });
+
+    /** Onglet de PR ouvert sans worktree : sort la branche et y reprend la conversation. */
+    app.post<{ Params: { id: string }; Body: { opId?: string } | undefined }>('/api/runs/:id/pr-worktree', async (request) => createPrWorktree(Number(request.params.id), request.body?.opId));
 
     const reviewRoute = async (id: string, number: string, reply: Parameters<typeof repoOr404>[1], change?: (repo: Repo, pr: number) => void | Promise<void>): Promise<ReviewState | undefined> => {
         const repo = repoOr404(id, reply);

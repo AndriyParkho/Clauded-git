@@ -15,7 +15,8 @@ export type RunType = 'chat' | 'implement' | 'pr' | 'merge' | 'spec';
  * - `question` : comprendre le code, en lecture seule, effort bas.
  * `null` : chat libre.
  */
-export type RunIntent = 'investigation' | 'question';
+/** `guide` : mise à jour du guide de code d'un dépôt à partir des commentaires de review (voir `GuideState`). */
+export type RunIntent = 'investigation' | 'question' | 'guide';
 
 /** Environnement d'une investigation : choisit les serveurs MCP utilisables (`*-prelive` ou non). */
 export type InvestigationEnv = 'prod' | 'prelive';
@@ -126,14 +127,42 @@ export function isImplementation(run: Pick<Run, 'type' | 'issueNumber'>): boolea
 export type HomeKind = 'spec' | 'investigation' | 'question' | 'issue' | 'batch' | 'pr' | 'chat' | 'todo';
 export type HomeColumn = 'todo' | 'doing' | 'done';
 
+/** Issue fermée par une PR à relire, avec son Status dans le GitHub Project. */
+export interface HomeReviewIssue {
+    number: number;
+    title: string;
+    status: string | null;
+    /** `owner/name` si l'issue vit dans un autre dépôt que la PR. */
+    otherRepo?: string;
+}
+
+/** Détails d'une review à faire (PR d'un autre dont une issue associée est en Review). */
+export interface HomeReview {
+    url: string;
+    author: string;
+    issues: HomeReviewIssue[];
+    /** Une review m'est demandée (directement ou via une équipe). */
+    requested: boolean;
+    /** Date de la dernière demande de review à mon nom. */
+    requestedAt: string | null;
+}
+
+/** Issue qui m'est assignée, prête à commencer. */
+export interface HomeAssigned {
+    url: string;
+    /** Status dans le GitHub Project (« 🔖 Ready », « 🏗 Doing »). */
+    status: string;
+}
+
 /**
  * Ligne de l'accueil. `source: 'note'` : écrite par moi ; `run` : un onglet actif (ou fermé mais pas
- * encore fait) qu'aucune note ne couvre.
+ * encore fait) qu'aucune note ne couvre ; `review` : une PR à relire, relevée sur GitHub ;
+ * `assigned` : une issue qui m'est assignée, prête, sans travail commencé.
  */
 export interface HomeItem {
-    /** `note:<id>` ou `run:<id>`. */
+    /** `note:<id>`, `run:<id>`, `review:<repoId>:<pr>` ou `assigned:<repoId>:<issue>`. */
     key: string;
-    source: 'note' | 'run';
+    source: 'note' | 'run' | 'review' | 'assigned';
     kind: HomeKind;
     title: string;
     /** Brouillon de premier message, placé dans la saisie du chat à son ouverture. */
@@ -161,6 +190,25 @@ export interface HomeItem {
     updatedAt: string;
     /** Issue parente (projet) de son issue : regroupement sur l'accueil. `repoId` : dépôt de la parente. */
     parent: { repoId: number; number: number; title: string | null } | null;
+    /** Élément `review` : la PR et ses issues. */
+    review: HomeReview | null;
+    /** Élément `assigned` : l'issue et son Status. */
+    assigned: HomeAssigned | null;
+    /** Review ou issue masquée (✕) : hors des colonnes, visible via « Show hidden ». */
+    hidden: boolean;
+}
+
+/** État du dernier relevé GitHub de l'accueil. */
+export interface HomeGithubStatus {
+    /** Fin du dernier passage réussi (au moins un dépôt lu). */
+    at: string | null;
+    running: boolean;
+    /** Points GraphQL restants, lus pendant le passage. */
+    remaining: number | null;
+    /** Erreurs du dernier passage (dépôt illisible, rate limit trop bas…). */
+    errors: string[];
+    /** Dépôts dont les reviews sont relevées (choisis sur l'accueil). */
+    repoIds: number[];
 }
 
 export interface NewHomeNote {
@@ -179,6 +227,8 @@ export interface HomeItemPatch {
     prNumber?: number | null;
     /** Accepte le dépôt proposé par le modèle. */
     acceptOtherRepo?: boolean;
+    /** Masque (ou réaffiche) une review ou une issue assignée. */
+    hidden?: boolean;
 }
 
 /** Ce que fait le clic sur un élément : ouvrir un onglet (avec un brouillon) ou aller sur une page. */
@@ -457,6 +507,50 @@ export interface ReviewDraft {
     source: 'claude' | 'me';
 }
 
+/**
+ * Commentaire de review gardé pour le guide de code du dépôt : envoyé au chat pour correction
+ * (`fix`, sur le code d'un agent) ou publié sur une PR (`published`, la mienne ou celle d'un collègue).
+ */
+export interface StyleFeedback {
+    id: number;
+    repoId: number;
+    runId: number | null;
+    prNumber: number | null;
+    path: string;
+    line: number;
+    startLine: number | null;
+    side: DraftSide;
+    body: string;
+    label: DraftLabel | null;
+    source: ReviewDraft['source'];
+    origin: 'fix' | 'published';
+    /** Lignes du diff visées (préfixées `+`, `-`, ` `), tronquées. */
+    code: string;
+    createdAt: string;
+    /** Pris en compte par une mise à jour du guide ; null : en attente. */
+    usedAt: string | null;
+    /** Où en est l'agent (commentaire envoyé au chat) ; `sent` : pas encore de réponse. */
+    status: FeedbackStatus;
+    /** Réponse de l'agent : ce qu'il a fait, sa réponse à une question, ou pourquoi il n'a rien fait. */
+    answer: string | null;
+    answeredAt: string | null;
+}
+
+/** `done` : fait ; `partial` : en partie ; `answered` : question ou remarque sans changement attendu ; `declined` : pas fait, avec la raison. */
+export type FeedbackStatus = 'sent' | 'done' | 'partial' | 'answered' | 'declined';
+
+export type NewStyleFeedback = Pick<StyleFeedback, 'path' | 'line' | 'startLine' | 'side' | 'body' | 'label' | 'source' | 'code'>;
+
+/** Commentaires gardés pour les consignes d'un dépôt, que un agent range dans sa documentation (voir `guide.ts`). */
+export interface GuideState {
+    repoId: number;
+    feedback: StyleFeedback[];
+    /** Commentaires pas encore pris en compte. */
+    pending: number;
+    /** Dernier onglet de mise à jour des consignes encore ouvert. */
+    lastRunId: number | null;
+}
+
 /** `PENDING` : review en attente sur GitHub, à soumettre là-bas ; sinon soumise avec ce verdict. */
 export type ReviewEvent = 'PENDING' | 'COMMENT' | 'APPROVE' | 'REQUEST_CHANGES';
 
@@ -532,6 +626,8 @@ export interface McpStatus {
     runId: number;
     at: string;
     servers: McpServerInfo[];
+    /** Action qui a précédé cet état (reconnexion, activation), pour afficher son résultat. */
+    lastAction?: { action: Exclude<McpAction, 'status'>; server: string; ok: boolean; error?: string };
 }
 
 export type McpAction = 'status' | 'reconnect' | 'enable' | 'disable';
@@ -854,6 +950,7 @@ export type ServerMessage =
     | { type: 'specPlan'; plan: SpecPlan }
     | { type: 'batch'; items: BatchItem[] }
     | { type: 'home'; items: HomeItem[] }
+    | { type: 'homeGithub'; status: HomeGithubStatus }
     | { type: 'account'; account: AccountUsage }
     | { type: 'sdk'; runId: number; message: SDKMessage }
     | { type: 'run'; run: Run }

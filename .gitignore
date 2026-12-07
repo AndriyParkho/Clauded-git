@@ -6,3 +6,15 @@ spike/out/
 .env*
 *.log
 .DS_Store
+dist-electron/
+release/
+
+# Notes locales (références au travail)
+LOCAL.md
+
+# Bases de données (normalement dans ~/.clauded-git, jamais dans le repo)
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3

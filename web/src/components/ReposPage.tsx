@@ -5,6 +5,7 @@ import { useStore } from '../store';
 import { BrunoButton } from './BrunoButton';
 import { CleanupButton } from './CleanupDialog';
 import { EnglishCoachSetting } from './chat/EnglishCoach';
+import { GuideButton } from './GuideDialog';
 
 export function ReposPage(): ReactElement {
     const repos = useStore((s) => s.repos);
@@ -58,9 +59,10 @@ export function ReposPage(): ReactElement {
         await refresh();
     };
 
-    const chatIn = async (cwd: string): Promise<void> => {
+    /** Chat dans un dossier ; avec `repoId`, il est rattaché au dépôt (diff, issues, « Implement here »). */
+    const chatIn = async (cwd: string, repoId?: number): Promise<void> => {
         try {
-            const run = await api.createRun({ cwd });
+            const run = await api.createRun(repoId !== undefined ? { repoId } : { cwd });
             upsertRun(run);
             setActive(run.id);
         } catch (error) {
@@ -108,9 +110,10 @@ export function ReposPage(): ReactElement {
                             </td>
                             <td className="mono">{repo.path}</td>
                             <td className="actions">
-                                <button className="small" onClick={() => void chatIn(repo.path)}>
+                                <button className="small" onClick={() => void chatIn(repo.path, repo.id)}>
                                     chat
                                 </button>
+                                <GuideButton repo={repo} />
                                 {repo.host === 'github.com' && <CleanupButton repo={repo} label="clean up…" />}
                                 <BrunoButton repoId={repo.id} path={repo.path} label="Bruno (main)" />
                                 <button className="small danger" onClick={() => void remove(repo.id)} title="Remove from the list (nothing is deleted on disk)">

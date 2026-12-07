@@ -29,7 +29,7 @@ function repoOf(run: Run): Repo {
     return repo;
 }
 
-function requireIdle(run: Run): void {
+export function requireIdle(run: Run): void {
     if (run.state === 'running' || run.state === 'waiting' || run.state === 'starting') throw new Error('Claude is still working: wait for the end of the turn (or interrupt it) first.');
 }
 
@@ -48,7 +48,7 @@ async function exists(path: string): Promise<boolean> {
  * fois, dans l'historique de l'issue et plus dans celui du checkout principal). Le dossier compagnon
  * (sorties d'outils volumineuses, sous-agents) reste en place : le transcript y renvoie par chemin absolu.
  */
-async function moveTranscript(sessionId: string, from: string, to: string): Promise<void> {
+export async function moveTranscript(sessionId: string, from: string, to: string): Promise<void> {
     const source = join(CLAUDE_HOME, 'projects', projectSlug(from));
     const target = join(CLAUDE_HOME, 'projects', projectSlug(to));
     if (source === target) return;

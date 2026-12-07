@@ -5,6 +5,7 @@ import type {
     AskRequest,
     BatchItem,
     BrunoState,
+    HomeGithubStatus,
     HomeItem,
     ImageAttachment,
     IssueFilter,
@@ -176,6 +177,9 @@ interface State {
     /** Éléments de la page Accueil (`null` : pas encore chargés). */
     home: HomeItem[] | null;
     setHome(items: HomeItem[]): void;
+    /** Dernier relevé GitHub de l'accueil (reviews à faire). */
+    homeGithub: HomeGithubStatus | null;
+    setHomeGithub(status: HomeGithubStatus): void;
     /** Commande Bruno et checkout actif, par dépôt (chargé à la demande). */
     bruno: Record<number, BrunoState>;
     /** Dernier job de nettoyage lancé, par dépôt. */
@@ -301,6 +305,8 @@ export const useStore = create<State>((set, get) => ({
     batch: [],
     home: null,
     setHome: (items) => set({ home: items }),
+    homeGithub: null,
+    setHomeGithub: (status) => set({ homeGithub: status }),
     bruno: {},
     cleanupJobs: {},
     specs: {},
@@ -405,6 +411,9 @@ export const useStore = create<State>((set, get) => ({
             case 'home':
                 set({ home: message.items });
                 break;
+            case 'homeGithub':
+                set({ homeGithub: message.status });
+                break;
             case 'spec':
                 set((s) => ({ specs: { ...s.specs, [message.spec.runId]: message.spec } }));
                 break;
@@ -441,7 +450,12 @@ export const useStore = create<State>((set, get) => ({
                 });
                 break;
             case 'mcp':
-                patchView(message.status.runId, () => ({ mcp: message.status }));
+                patchView(message.status.runId, (view) => {
+                    const status = message.status;
+                    // Liste vide après une action : le serveur n'a pas pu relire l'état, on garde l'ancien.
+                    const keep = status.lastAction && status.servers.length === 0 && view.mcp;
+                    return { mcp: keep ? { ...status, servers: view.mcp!.servers } : status };
+                });
                 break;
             case 'ask':
                 patchView(message.ask.runId, (view) => (view.asks.some((a) => a.id === message.ask.id) ? {} : { asks: [...view.asks, message.ask] }));

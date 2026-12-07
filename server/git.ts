@@ -105,6 +105,9 @@ export async function worktreeStatus(path: string): Promise<WorktreeStatus> {
 
 /** Diff de la branche contre sa base distante (ce que verra la PR). */
 export async function diffAgainstBase(path: string, base: string): Promise<{ stat: string; patch: string }> {
+    // Base jamais récupérée (la PR vient de changer de cible) : on la fetch avant de comparer.
+    const known = await git(path, ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${base}`]);
+    if (known.code !== 0) await git(path, ['fetch', '--no-tags', 'origin', `+refs/heads/${base}:refs/remotes/origin/${base}`]);
     const range = `origin/${base}...HEAD`;
     const stat = await git(path, ['diff', '--stat', range]);
     const patch = await git(path, ['diff', range]);

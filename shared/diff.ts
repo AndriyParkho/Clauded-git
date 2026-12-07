@@ -85,3 +85,19 @@ export function isCommentable(files: DiffFile[], path: string, side: DraftSide, 
     if (!file) return false;
     return file.hunks.some((hunk) => hunk.lines.some((l) => (side === 'RIGHT' ? l.newLine === line : l.oldLine === line)));
 }
+
+/** Lignes du diff visées par un commentaire (préfixées `+`, `-`, ` `), au plus `max`. */
+export function codeAt(files: DiffFile[], target: { path: string; side: DraftSide; line: number; startLine: number | null }, max = 40): string {
+    const file = files.find((f) => f.path === target.path);
+    if (!file) return '';
+    const from = target.startLine ?? target.line;
+    return file.hunks
+        .flatMap((h) => h.lines)
+        .filter((l) => {
+            const n = target.side === 'LEFT' ? l.oldLine : l.newLine;
+            return n !== null && n >= from && n <= target.line;
+        })
+        .slice(0, max)
+        .map((l) => `${l.kind === 'add' ? '+' : l.kind === 'del' ? '-' : ' '}${l.text}`)
+        .join('\n');
+}

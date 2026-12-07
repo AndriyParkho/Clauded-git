@@ -4,11 +4,13 @@ import { DATA_DIR, HOME_MODEL } from './config.js';
 import {
     deleteHomeRow,
     findImplementRun,
+    findPrRun,
     getHomeRow,
     getRepo,
     getRun,
     insertHomeRow,
     insertRun,
+    listDrafts,
     listHomeRows,
     listRepos,
     listRuns,
@@ -25,13 +27,13 @@ import { openPr } from './pr.js';
 import { Progress } from './progress.js';
 import { sessions } from './sessions/manager.js';
 import { startSpec } from './spec.js';
-import type { HomeColumn, HomeItem, HomeItemPatch, HomeKind, HomeOpenResult, InvestigationEnv, NewHomeNote, Repo, Run } from '../shared/protocol.js';
+import type { HomeColumn, HomeGithubStatus, HomeItem, HomeItemPatch, HomeKind, HomeOpenResult, InvestigationEnv, NewHomeNote, Repo, Run } from '../shared/protocol.js';
 import { isImplementation } from '../shared/protocol.js';
 
 /**
- * Page Accueil (SPEC-accueil.md, phase 1) : notes classées par un modèle léger, onglets en cours,
- * passage en fait à la main. La colonne de chaque élément est recalculée à chaque lecture, à partir
- * de la note et de l'onglet qui lui est lié.
+ * Page Accueil (SPEC-accueil.md) : notes classées par un modèle léger, onglets en cours, reviews à
+ * faire relevées sur GitHub (`homeReviews.ts`), passage en fait à la main. La colonne de chaque
+ * élément est recalculée à chaque lecture, à partir de la note et de l'onglet qui lui est lié.
  */
 
 const KINDS: HomeKind[] = ['spec', 'investigation', 'question', 'issue', 'batch', 'pr', 'chat', 'todo'];
@@ -44,7 +46,7 @@ const DRAFT_EXCERPT = 2000;
 // Diffusion : un changement (note, onglet) renvoie la liste à tous les navigateurs, regroupé.
 // ---------------------------------------------------------------------------------------------
 
-export const homeEvents = new EventEmitter<{ changed: [] }>();
+export const homeEvents = new EventEmitter<{ changed: []; github: [status: HomeGithubStatus] }>();
 let pending: NodeJS.Timeout | undefined;
 
 export function homeChanged(): void {
@@ -64,16 +66,23 @@ function runKind(run: Run): HomeKind {
     if (run.type === 'spec') return 'spec';
     if (isImplementation(run)) return 'issue';
     if (run.type === 'pr') return 'pr';
-    return run.intent ?? 'chat';
+    return run.intent === 'investigation' || run.intent === 'question' ? run.intent : 'chat';
 }
+
+/** Raison « fait » posée quand on ferme l'onglet d'un élément. */
+const TAB_CLOSED = 'tab-closed';
+
+/** Fait par décision de l'utilisateur (bouton ou fermeture d'onglet) : la synchro GitHub ne le rouvre pas. */
+export const doneByUser = (reason: string | null): boolean => reason === 'manual' || reason === TAB_CLOSED;
 
 /** L'onglet a reçu au moins un message (`sessionId` n'arrive qu'avec le premier tour). */
 const started = (run: Run): boolean => run.firstPromptAt !== null || run.sessionId !== null;
 
-/** Onglet d'une note : celui qu'elle a lancé, sinon l'implémentation de son issue. */
+/** Onglet d'une note : celui qu'elle a lancé, sinon l'implémentation de son issue (ou l'onglet de la PR à relire). */
 function noteRun(row: HomeRow): Run | undefined {
     if (row.runId !== null) return getRun(row.runId);
     const repoId = row.repoIds[0];
+    if (row.source === 'review' && row.prNumber !== null && repoId !== undefined) return findPrRun(repoId, row.prNumber);
     if ((row.kind === 'issue' || row.kind === 'batch') && row.issueNumber !== null && repoId !== undefined) return findImplementRun(repoId, row.issueNumber);
     return undefined;
 }
@@ -82,6 +91,8 @@ function column(row: HomeRow, run: Run | undefined): HomeColumn {
     if (row.doneAt) return 'done';
     if (row.col) return row.col;
     if (run && !run.archived && started(run)) return 'doing';
+    // Review : un brouillon de commentaire suffit pour qu'elle soit en cours.
+    if (row.source === 'review' && row.prNumber !== null && row.repoIds[0] !== undefined && listDrafts(row.repoIds[0], row.prNumber).length > 0) return 'doing';
     return 'todo';
 }
 
@@ -156,13 +167,16 @@ function toItem(row: HomeRow, run: Run | undefined): HomeItem {
         runId: run?.id ?? null,
         column: col,
         stale: col === 'doing' && run !== undefined && Date.now() - Date.parse(run.updatedAt) > STALE_MS,
-        status: row.source === 'run' ? null : status,
+        status: row.source === 'note' ? status : null,
         otherRepoId: row.payload.otherRepoId ?? null,
         doneAt: row.doneAt,
         doneReason: row.doneReason,
         createdAt: row.createdAt,
         updatedAt: activity,
         parent: noteParent(row, run),
+        review: row.payload.review ?? null,
+        assigned: row.payload.assigned ?? null,
+        hidden: Boolean(row.payload.hiddenAt),
     };
 }
 
@@ -188,17 +202,21 @@ function runItem(run: Run): HomeItem {
         createdAt: run.createdAt,
         updatedAt: run.updatedAt,
         parent: runParent(run),
+        review: null,
+        assigned: null,
+        hidden: false,
     };
 }
 
 /** Tous les éléments affichés : notes, onglets gardés, et onglets actifs qu'aucune note ne couvre. */
 export function listHomeItems(): HomeItem[] {
     const items: HomeItem[] = [];
-    const covered = new Set<number>();
-    for (const row of listHomeRows()) {
-        const run = noteRun(row);
+    const rows = listHomeRows().map((row) => ({ row, run: noteRun(row) }));
+    // Onglets couverts par une note ou une review : ils n'apparaissent pas une seconde fois.
+    const covered = new Set(rows.filter(({ row, run }) => run && row.source !== 'run').map(({ run }) => (run as Run).id));
+    for (const { row, run } of rows) {
+        if (row.source === 'run' && (!run || covered.has(run.id))) continue; // onglet supprimé, ou déjà couvert
         if (run) covered.add(run.id);
-        if (row.source === 'run' && !run) continue; // onglet supprimé
         const item = toItem(row, run);
         if (item.column === 'done' && item.doneAt && Date.now() - Date.parse(item.doneAt) > DONE_KEPT_MS) continue;
         items.push(item);
@@ -436,6 +454,7 @@ export function patchItem(key: string, patch: HomeItemPatch): void {
     if (patch.issueNumber !== undefined) next.issueNumber = patch.issueNumber;
     if (patch.prNumber !== undefined) next.prNumber = patch.prNumber;
     if (patch.acceptOtherRepo && row.payload.otherRepoId) next.repoIds = [row.payload.otherRepoId];
+    if (patch.hidden !== undefined && (row.source === 'review' || row.source === 'assigned')) next.payload = { ...row.payload, hiddenAt: patch.hidden ? new Date().toISOString() : null };
     // Toute correction à la main efface les états du classement (« non classée », dépôt proposé).
     if (patch.kind !== undefined || patch.repoIds !== undefined || patch.acceptOtherRepo) next.payload = { ...row.payload, status: null, otherRepoId: null };
     updateHomeRow(key, next);
@@ -450,14 +469,16 @@ export function deleteItem(key: string): void {
 }
 
 /**
- * Un onglet commencé qu'on ferme sans l'avoir marqué fait revient dans « À faire », reprenable.
- * Celui d'une note y revient déjà par la note.
+ * Fermer un onglet commencé, c'est le considérer comme fini : l'élément qui le couvre (note, review, ou
+ * l'onglet lui-même) passe dans « Fait ». Il reste reprenable depuis l'accueil.
  */
 export function onRunArchived(runId: number): void {
     const run = getRun(runId);
     if (!run || !started(run)) return;
-    if (listHomeRows().some((r) => r.runId === runId || noteRun(r)?.id === runId)) return;
-    rowFor(`run:${runId}`);
+    const covering = listHomeRows().filter((r) => r.runId === runId || noteRun(r)?.id === runId);
+    const rows = covering.length > 0 ? covering : [rowFor(`run:${runId}`)];
+    const now = new Date().toISOString();
+    for (const row of rows) if (!row.doneAt) updateHomeRow(row.key, { doneAt: now, doneReason: TAB_CLOSED, col: null });
     homeChanged();
 }
 
@@ -499,6 +520,8 @@ async function openItemSteps(row: HomeRow, chosenRepoId: number | undefined, pro
         progress.step(existing.archived ? 'Reopening the closed tab' : 'Resuming the tab', sessions.isLive(existing.id) ? undefined : 'the Claude session restarts, with its history');
         const run = await reopen(existing);
         if (row.runId === null) updateHomeRow(key, { runId: run.id });
+        // Fait seulement parce que l'onglet était fermé : le rouvrir le remet en cours.
+        if (row.doneReason === TAB_CLOSED) updateHomeRow(key, { doneAt: null, doneReason: null });
         homeChanged();
         // Brouillon seulement si rien n'a encore été envoyé dans l'onglet.
         return { action: 'run', run, ...(row.draft && !started(run) ? { draft: row.draft } : {}) };
