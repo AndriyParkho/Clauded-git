@@ -1,9 +1,10 @@
 import { DatabaseSync, type SQLInputValue, type SQLOutputValue } from 'node:sqlite';
 import type { EffortLevel, PermissionMode } from '@anthropic-ai/claude-agent-sdk';
 import { DB_PATH } from './config.js';
-import type { BatchItem, DraftLabel, FeedbackStatus, NewStyleFeedback, StyleFeedback, HomeColumn, HomeItem, HomeAssigned, HomeKind, HomeReview, InstallStatus, InvestigationEnv, Repo, ReviewDraft, ReviewEvent, Run, RunIntent, RunState, RunType } from '../shared/protocol.js';
+import type { BatchItem, CommentReply, DraftLabel, FeedbackStatus, NewStyleFeedback, StyleFeedback, HomeColumn, HomeItem, HomeAssigned, HomeKind, HomeReview, InstallStatus, InvestigationEnv, Repo, ReviewDraft, ReviewEvent, Run, RunIntent, RunState, RunType } from '../shared/protocol.js';
 
 export const db = new DatabaseSync(DB_PATH);
+
 
 db.exec(`
     PRAGMA journal_mode = WAL;
@@ -93,6 +94,17 @@ db.exec(`
     );
     CREATE INDEX IF NOT EXISTS style_feedback_repo ON style_feedback (repo_id, used_at);
 
+    -- Fil d'un commentaire envoyé au chat : réponses de l'agent et les miennes, comme sur GitHub.
+    CREATE TABLE IF NOT EXISTS comment_reply (
+        id          INTEGER PRIMARY KEY,
+        feedback_id INTEGER NOT NULL REFERENCES style_feedback(id) ON DELETE CASCADE,
+        author      TEXT NOT NULL,
+        body        TEXT NOT NULL,
+        status      TEXT,
+        created_at  TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS comment_reply_feedback ON comment_reply (feedback_id, id);
+
     -- Issue d'un lot d'implémentations qui attend ses dépendances (ou dont le lancement a échoué).
     CREATE TABLE IF NOT EXISTS batch_item (
         repo_id         INTEGER NOT NULL REFERENCES repo(id) ON DELETE CASCADE,
@@ -155,7 +167,37 @@ db.exec(`
         created_at      TEXT NOT NULL,
         updated_at      TEXT NOT NULL
     );
+
+        CREATE TABLE IF NOT EXISTS setting (
+        key             TEXT PRIMARY KEY,
+        value           TEXT NOT NULL
+    );
 `);
+
+/** Réglage de l'app (JSON), ou `undefined` s'il n'a jamais été enregistré ou ne se lit plus. */
+export function getSetting<T>(key: string): T | undefined {
+    const row = db.prepare('SELECT value FROM setting WHERE key = ?').get(key);
+    if (!row) return undefined;
+    try {
+        return JSON.parse(String(row.value)) as T;
+    } catch {
+        return undefined;
+    }
+}
+
+export function setSetting(key: string, value: unknown): void {
+    db.prepare('INSERT INTO setting (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(key, JSON.stringify(value));
+}
+
+// Journal des demandes de permission, retiré : sa table disparaît des bases qui l'avaient.
+db.exec('DROP TABLE IF EXISTS approval_log');
+
+// Une fois : les onglets démarrés avant que « accepter les modifications » soit le mode par défaut
+// ont `default` enregistré (le mode lu au démarrage de la session), sans l'avoir choisi.
+if (!getSetting<boolean>('migration.acceptEditsDefault')) {
+    db.exec("UPDATE run SET permission_mode = 'acceptEdits' WHERE permission_mode IS NULL OR permission_mode = 'default'");
+    setSetting('migration.acceptEditsDefault', true);
+}
 
 // Migrations additives : une colonne manquante est ajoutée, jamais supprimée.
 const RUN_MIGRATIONS: Array<[column: string, definition: string]> = [
@@ -171,6 +213,7 @@ const RUN_MIGRATIONS: Array<[column: string, definition: string]> = [
     ['first_prompt_at', 'TEXT'],
     ['parent_issue', 'INTEGER'],
     ['parent_title', 'TEXT'],
+    ['auto_approve', 'INTEGER'],
 ];
 const runColumns = new Set(db.prepare('PRAGMA table_info(run)').all().map((row) => String(row.name)));
 for (const [column, definition] of RUN_MIGRATIONS) {
@@ -178,9 +221,15 @@ for (const [column, definition] of RUN_MIGRATIONS) {
 }
 // Table apparue en cours de route (réponses de l'agent ajoutées ensuite).
 const feedbackColumns = new Set(db.prepare('PRAGMA table_info(style_feedback)').all().map((row) => String(row.name)));
-for (const [column, definition] of [['status', "TEXT NOT NULL DEFAULT 'sent'"], ['answer', 'TEXT'], ['answered_at', 'TEXT']] as const) {
+for (const [column, definition] of [['status', "TEXT NOT NULL DEFAULT 'sent'"], ['answer', 'TEXT'], ['answered_at', 'TEXT'], ['resolved_at', 'TEXT']] as const) {
     if (!feedbackColumns.has(column)) db.exec(`ALTER TABLE style_feedback ADD COLUMN ${column} ${definition}`);
 }
+// Réponses uniques d'avant les fils : elles deviennent la première réponse de l'agent.
+db.exec(`
+    INSERT INTO comment_reply (feedback_id, author, body, status, created_at)
+        SELECT id, 'agent', answer, status, COALESCE(answered_at, created_at) FROM style_feedback WHERE answer IS NOT NULL AND answer != '';
+    UPDATE style_feedback SET answer = NULL WHERE answer IS NOT NULL;
+`);
 const batchColumns = new Set(db.prepare('PRAGMA table_info(batch_item)').all().map((row) => String(row.name)));
 for (const [column, definition] of [['parent_issue', 'INTEGER'], ['parent_title', 'TEXT']] as const) {
     if (!batchColumns.has(column)) db.exec(`ALTER TABLE batch_item ADD COLUMN ${column} ${definition}`);
@@ -281,6 +330,7 @@ function toRun(row: Row): Run {
         firstPromptAt: str(row.first_prompt_at),
         parentIssue: numOrNull(row.parent_issue),
         parentTitle: str(row.parent_title),
+        autoApprove: row.auto_approve === null || row.auto_approve === undefined ? null : num(row.auto_approve) === 1,
         createdAt: text(row.created_at),
         updatedAt: text(row.updated_at),
     };
@@ -370,6 +420,7 @@ const RUN_COLUMNS: Partial<Record<keyof Run, string>> = {
     firstPromptAt: 'first_prompt_at',
     parentIssue: 'parent_issue',
     parentTitle: 'parent_title',
+    autoApprove: 'auto_approve',
 };
 
 /**
@@ -855,10 +906,25 @@ function toFeedback(row: Row): StyleFeedback {
         code: text(row.code),
         createdAt: text(row.created_at),
         usedAt: str(row.used_at),
-        status: (FEEDBACK_STATUSES as readonly string[]).includes(text(row.status)) ? (text(row.status) as FeedbackStatus) : 'sent',
-        answer: str(row.answer),
-        answeredAt: str(row.answered_at),
+        status: toStatus(row.status) ?? 'sent',
+        resolvedAt: str(row.resolved_at),
+        replies: [],
     };
+}
+
+const toStatus = (value: Cell): FeedbackStatus | null => ((FEEDBACK_STATUSES as readonly string[]).includes(text(value)) ? (text(value) as FeedbackStatus) : null);
+
+function toReply(row: Row): CommentReply {
+    return { id: num(row.id), author: row.author === 'agent' ? 'agent' : 'me', body: text(row.body), status: toStatus(row.status), createdAt: text(row.created_at) };
+}
+
+/** Ajoute à chaque commentaire son fil de réponses. */
+function withReplies(list: StyleFeedback[]): StyleFeedback[] {
+    if (list.length === 0) return list;
+    const byId = new Map(list.map((f) => [f.id, f]));
+    const rows = db.prepare(`SELECT * FROM comment_reply WHERE feedback_id IN (${list.map(() => '?').join(',')}) ORDER BY id`).all(...list.map((f) => f.id));
+    for (const row of rows) byId.get(num(row.feedback_id))?.replies.push(toReply(row));
+    return list;
 }
 
 /** Garde des commentaires ; renvoie leurs ids, dans l'ordre (null pour un commentaire vide, ignoré). */
@@ -875,22 +941,31 @@ export function insertFeedback(repoId: number, meta: { runId: number | null; prN
 
 export function getFeedback(id: number): StyleFeedback | undefined {
     const row = db.prepare('SELECT * FROM style_feedback WHERE id = ?').get(id);
-    return row ? toFeedback(row) : undefined;
+    return row ? withReplies([toFeedback(row)])[0] : undefined;
 }
 
 /** Commentaires envoyés au chat d'un onglet, dans l'ordre d'envoi. */
 export function listRunFeedback(runId: number): StyleFeedback[] {
-    return db.prepare("SELECT * FROM style_feedback WHERE run_id = ? AND origin = 'fix' ORDER BY created_at, id").all(runId).map(toFeedback);
+    return withReplies(db.prepare("SELECT * FROM style_feedback WHERE run_id = ? AND origin = 'fix' ORDER BY created_at, id").all(runId).map(toFeedback));
 }
 
-/** Réponse de l'agent à un commentaire (outil `answer_review_comment`). */
-export function answerFeedback(id: number, status: FeedbackStatus, answer: string): void {
-    db.prepare('UPDATE style_feedback SET status = ?, answer = ?, answered_at = ? WHERE id = ?').run(status, answer, now(), id);
+/**
+ * Réponse dans le fil d'un commentaire : de l'agent (outil `answer_review_comments`, avec où il en
+ * est) ou de moi. Une réponse de ma part rouvre un fil résolu.
+ */
+export function addReply(id: number, author: CommentReply['author'], body: string, status: FeedbackStatus | null = null): void {
+    db.prepare('INSERT INTO comment_reply (feedback_id, author, body, status, created_at) VALUES (?, ?, ?, ?, ?)').run(id, author, body, status, now());
+    if (status) db.prepare('UPDATE style_feedback SET status = ? WHERE id = ?').run(status, id);
+    if (author === 'me') db.prepare('UPDATE style_feedback SET resolved_at = NULL WHERE id = ?').run(id);
+}
+
+export function resolveFeedback(id: number, resolved: boolean): void {
+    db.prepare('UPDATE style_feedback SET resolved_at = ? WHERE id = ?').run(resolved ? now() : null, id);
 }
 
 /** Les commentaires du dépôt, en attente d'abord, puis les plus récents. */
 export function listFeedback(repoId: number): StyleFeedback[] {
-    return db.prepare('SELECT * FROM style_feedback WHERE repo_id = ? ORDER BY used_at IS NOT NULL, created_at DESC, id DESC').all(repoId).map(toFeedback);
+    return withReplies(db.prepare('SELECT * FROM style_feedback WHERE repo_id = ? ORDER BY used_at IS NOT NULL, created_at DESC, id DESC').all(repoId).map(toFeedback));
 }
 
 export function markFeedbackUsed(ids: number[]): void {

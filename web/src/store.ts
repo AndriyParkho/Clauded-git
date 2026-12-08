@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk';
 import type {
     AccountUsage,
+    ApprovalSettings,
     AskRequest,
     BatchItem,
     BrunoState,
@@ -13,7 +14,6 @@ import type {
     JobInfo,
     McpStatus,
     ModelChoice,
-    PermissionEvent,
     ProgressStep,
     PullFilter,
     Quote,
@@ -58,7 +58,6 @@ export interface RunView {
     asks: AskRequest[];
     commands: SlashCommandInfo[];
     models: ModelChoice[];
-    permissions: PermissionEvent[];
     jobs: JobInfo[];
     usage?: UsageInfo;
     /** Tâches lancées par Claude et pas encore terminées, par id. */
@@ -158,6 +157,8 @@ interface State {
     notices: Notice[];
     /** Conso du compte claude.ai (globale, relue par le serveur toutes les 5 min et après chaque tour). */
     account?: AccountUsage;
+    /** Réglages d'auto-approbation des demandes de permission (communs à tous les onglets). */
+    approval?: ApprovalSettings;
     /** Texte à pré-remplir dans la saisie d'un onglet (chat d'issue). */
     drafts: Record<number, string>;
     /** Panneau latéral ouvert par onglet. */
@@ -219,7 +220,7 @@ interface State {
     clearQuotes(runId: number): void;
 }
 
-const emptyView = (): RunView => ({ messages: [], seen: new Set(), partial: '', partialTool: null, asks: [], commands: [], models: [], permissions: [], jobs: [], tasks: {}, loaded: false });
+const emptyView = (): RunView => ({ messages: [], seen: new Set(), partial: '', partialTool: null, asks: [], commands: [], models: [], jobs: [], tasks: {}, loaded: false });
 
 /** Suit les tâches (sous-agents, commandes) d'après les messages `task_*` du SDK. */
 function withTask(view: RunView, message: SDKMessage): RunView {
@@ -403,7 +404,26 @@ export const useStore = create<State>((set, get) => ({
 
         switch (message.type) {
             case 'hello':
-                set({ repos: message.repos, runs: message.runs, activeRunId: state.activeRunId ?? message.runs.at(-1)?.id ?? null, ...(message.account ? { account: message.account } : {}) });
+                set((s) => {
+                    // Les demandes en attente font foi : celles réglées pendant une coupure disparaissent.
+                    const views: Record<number, RunView> = {};
+                    for (const [id, view] of Object.entries(s.views)) views[Number(id)] = { ...view, asks: [] };
+                    for (const ask of message.asks) {
+                        const view = views[ask.runId] ?? emptyView();
+                        views[ask.runId] = { ...view, asks: [...view.asks, ask] };
+                    }
+                    return {
+                        repos: message.repos,
+                        runs: message.runs,
+                        activeRunId: state.activeRunId ?? message.runs.at(-1)?.id ?? null,
+                        views,
+                        approval: message.approval,
+                        ...(message.account ? { account: message.account } : {}),
+                    };
+                });
+                break;
+            case 'approval':
+                set({ approval: message.settings });
                 break;
             case 'batch':
                 set({ batch: message.items });
@@ -441,10 +461,8 @@ export const useStore = create<State>((set, get) => ({
                 break;
             case 'replay':
                 set((s) => {
-                    const previous = s.views[message.runId];
                     let view: RunView = { ...emptyView(), asks: message.asks, commands: message.commands, models: message.models, jobs: message.jobs, loaded: true };
                     for (const m of message.messages) view = withMessage(view, m);
-                    if (previous) view = { ...view, permissions: previous.permissions };
                     if (message.usage) view = { ...view, usage: message.usage };
                     return { views: { ...s.views, [message.runId]: view } };
                 });
@@ -458,13 +476,11 @@ export const useStore = create<State>((set, get) => ({
                 });
                 break;
             case 'ask':
-                patchView(message.ask.runId, (view) => (view.asks.some((a) => a.id === message.ask.id) ? {} : { asks: [...view.asks, message.ask] }));
+                // Même id : la demande a changé (auto-approbation suspendue), elle remplace l'ancienne.
+                patchView(message.ask.runId, (view) => ({ asks: view.asks.some((a) => a.id === message.ask.id) ? view.asks.map((a) => (a.id === message.ask.id ? message.ask : a)) : [...view.asks, message.ask] }));
                 break;
             case 'askResolved':
                 patchView(message.runId, (view) => ({ asks: view.asks.filter((a) => a.id !== message.requestId) }));
-                break;
-            case 'permission':
-                patchView(message.event.runId, (view) => ({ permissions: [...view.permissions.slice(-199), message.event] }));
                 break;
             case 'commands':
                 patchView(message.runId, () => ({ commands: message.commands }));

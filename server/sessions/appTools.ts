@@ -1,6 +1,6 @@
 import { createSdkMcpServer, tool, type McpSdkServerConfigWithInstance } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
-import { answerFeedback, getFeedback } from '../db.js';
+import { addReply, getFeedback } from '../db.js';
 import type { Run } from '../../shared/protocol.js';
 
 /**
@@ -21,14 +21,14 @@ export function appMcpServer(run: Run): McpSdkServerConfigWithInstance | undefin
         tools: [
             tool(
                 'answer_review_comments',
-                "Records your answer to review comments the user sent you (each has an id like `c12`). Call it once you have dealt with the comments, before your summary, with one entry per comment. The user reads these answers next to each comment.",
+                "Posts your reply in the threads of review comments the user sent you (each thread has an id like `c12`), like replying to a review comment on GitHub. Call it once you have dealt with the comments or with the user's reply in a thread, before your chat summary, with one entry per thread. The user reads these replies under each comment in the diff and can answer them.",
                 {
                     answers: z
                         .array(
                             z.object({
-                                id: z.number().int().describe('Comment id, without the `c` (c12 → 12)'),
+                                id: z.number().int().describe('Thread id, without the `c` (c12 → 12)'),
                                 status: z.enum(['done', 'partial', 'answered', 'declined']).describe('done: changed as asked; partial: only part of it; answered: a question or remark that called for an answer, not a change; declined: not done'),
-                                answer: z.string().describe('For done: what you changed, in a few words ("Implemented" is enough when obvious). For partial/declined: why. For answered: your answer.'),
+                                answer: z.string().describe('Your reply. For done: what you changed, in a few words ("Implemented" is enough when obvious). For partial/declined: why. For answered: your answer. Markdown allowed.'),
                             }),
                         )
                         .min(1),
@@ -38,10 +38,10 @@ export function appMcpServer(run: Run): McpSdkServerConfigWithInstance | undefin
                     for (const a of answers) {
                         const comment = getFeedback(a.id);
                         if (!comment || comment.repoId !== repoId) unknown.push(a.id);
-                        else answerFeedback(a.id, a.status, a.answer.trim());
+                        else addReply(a.id, 'agent', a.answer.trim(), a.status);
                     }
                     const saved = answers.length - unknown.length;
-                    const text = `${saved} answer${saved !== 1 ? 's' : ''} recorded.${unknown.length ? ` Unknown comment id(s) in this repository: ${unknown.map((id) => `c${id}`).join(', ')}.` : ''}`;
+                    const text = `${saved} repl${saved !== 1 ? 'ies' : 'y'} posted.${unknown.length ? ` Unknown comment id(s) in this repository: ${unknown.map((id) => `c${id}`).join(', ')}.` : ''}`;
                     return { content: [{ type: 'text', text }], ...(unknown.length && saved === 0 ? { isError: true } : {}) };
                 },
             ),

@@ -10,7 +10,7 @@ import { ErrorBox, useRetry } from './ErrorBox';
 import type { FeedbackStatus, GuideState, Repo, StyleFeedback } from '../../../shared/protocol';
 
 const LABEL_TEXT: Record<string, string> = { bloquant: 'blocking', 'à corriger': 'to fix', détail: 'nit', question: 'question' };
-const STATUS_TEXT: Record<FeedbackStatus, string> = { sent: 'no answer', done: 'done', partial: 'partly done', answered: 'answered', declined: 'declined' };
+const STATUS_TEXT: Record<FeedbackStatus, string> = { sent: 'no reply', done: 'done', partial: 'partly done', answered: 'answered', declined: 'declined' };
 
 function FeedbackItem({ item, onDelete }: { item: StyleFeedback; onDelete: () => void }): ReactElement {
     const range = item.startLine !== null && item.startLine < item.line ? `${item.startLine}-${item.line}` : `${item.line}`;
@@ -32,11 +32,12 @@ function FeedbackItem({ item, onDelete }: { item: StyleFeedback; onDelete: () =>
                 </button>
             </div>
             <div className="guide-feedback-body">{item.body}</div>
-            {item.answer && (
-                <div className="sent-comment-answer">
-                    <Markdown text={item.answer} />
+            {item.replies.map((r) => (
+                <div key={r.id} className="sent-comment-answer">
+                    <span className="thread-author">{r.author === 'agent' ? 'Claude' : 'You'}</span>
+                    <Markdown text={r.body} />
                 </div>
-            )}
+            ))}
         </li>
     );
 }

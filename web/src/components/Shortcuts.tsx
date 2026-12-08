@@ -102,6 +102,9 @@ const KEYS: Array<{ keys: string[]; label: string }> = [
     { keys: ['↵'], label: 'Issues and PRs: go to the main action (↵ again to run it)' },
     { keys: ['x'], label: 'Issues: select for a batch' },
     { keys: ['/'], label: 'Issues and PRs: search the list' },
+    { keys: [ALT, '↵'], label: 'Approve the permission request shown at the top, from anywhere (“Always allow in this tab” when offered)' },
+    { keys: ['↵', 'Space'], label: 'Same, outside a text field (↵ also works in an empty one)' },
+    { keys: ['C'], label: 'Copy the command of that request' },
     { keys: ['?'], label: 'Show this help' },
     { keys: ['Esc'], label: 'Close a menu, the palette or a dialog' },
 ];
@@ -157,3 +160,4 @@ function NotificationPref(): ReactElement {
         </div>
     );
 }
+

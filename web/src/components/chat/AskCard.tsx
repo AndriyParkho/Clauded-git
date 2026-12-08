@@ -1,6 +1,7 @@
 import type { ReactElement } from 'react';
 import { useState } from 'react';
 import { Markdown } from '../Markdown';
+import { approve, askCommand, askDetail, askLabel, copyCommand, deny, hold } from '../../approvals';
 import { send } from '../../ws';
 import type { AskRequest } from '../../../../shared/protocol';
 
@@ -97,7 +98,39 @@ function GenericCard({ ask }: { ask: AskRequest }): ReactElement {
     );
 }
 
+/** Demande de permission dans le fil : les mêmes actions que la barre du haut, sans les raccourcis. */
+function PermissionCard({ ask }: { ask: AskRequest }): ReactElement {
+    const detail = askDetail(ask);
+    return (
+        <div className={`ask permission-card ${ask.autoAt ? 'auto' : ''}`}>
+            <div className="ask-title">
+                {ask.autoAt ? 'Auto-approving' : 'Permission needed'}: {askLabel(ask)}
+            </div>
+            {detail && <div className="muted">{detail}</div>}
+            <pre className="approval-command">{askCommand(ask)}</pre>
+            <div className="ask-actions">
+                {ask.permission?.canRemember ? (
+                    <>
+                        <button className="primary" onClick={() => approve(ask, true)}>
+                            Always allow in this tab
+                        </button>
+                        <button onClick={() => approve(ask)}>Approve once</button>
+                    </>
+                ) : (
+                    <button className="primary" onClick={() => approve(ask)}>
+                        Approve
+                    </button>
+                )}
+                <button onClick={() => deny(ask)}>Deny</button>
+                <button onClick={() => void copyCommand(ask)}>Copy</button>
+                {ask.autoAt && <button onClick={() => hold(ask)}>Hold</button>}
+            </div>
+        </div>
+    );
+}
+
 export function AskCard({ ask }: { ask: AskRequest }): ReactElement {
+    if (ask.permission) return <PermissionCard ask={ask} />;
     if (ask.tool === 'AskUserQuestion') return <QuestionsCard ask={ask} />;
     if (ask.tool === 'ExitPlanMode') return <PlanCard ask={ask} />;
     return <GenericCard ask={ask} />;

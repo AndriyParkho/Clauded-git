@@ -103,14 +103,45 @@ export async function worktreeStatus(path: string): Promise<WorktreeStatus> {
     return { branch, dirty: porcelain.length > 0, changedFiles: porcelain.length, ahead: ahead ?? 0, behind: behind ?? 0, hasUpstream: counts.code === 0, conflicted };
 }
 
-/** Diff de la branche contre sa base distante (ce que verra la PR). */
-export async function diffAgainstBase(path: string, base: string): Promise<{ stat: string; patch: string }> {
+/** Au-delà, les fichiers non suivis ne sont pas ajoutés au diff (un dossier de build oublié dans le .gitignore…). */
+const MAX_UNTRACKED = 200;
+
+/**
+ * Diff d'une branche contre sa base distante. Par défaut, seulement les commits (ce que verra la PR) (`origin/<base>...HEAD`) ;
+ * avec `local`, aussi ce qui n'est pas commité (fichiers modifiés et nouveaux fichiers non suivis),
+ * et `localFiles` liste les fichiers qui ont des changements non commités.
+ */
+export async function diffAgainstBase(path: string, base: string, options: { local?: boolean } = {}): Promise<{ stat: string; patch: string; localFiles: string[] }> {
     // Base jamais récupérée (la PR vient de changer de cible) : on la fetch avant de comparer.
     const known = await git(path, ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${base}`]);
     if (known.code !== 0) await git(path, ['fetch', '--no-tags', 'origin', `+refs/heads/${base}:refs/remotes/origin/${base}`]);
-    const range = `origin/${base}...HEAD`;
-    const stat = await git(path, ['diff', '--stat', range]);
-    const patch = await git(path, ['diff', range]);
+    if (!options.local) {
+        const range = `origin/${base}...HEAD`;
+        const stat = await git(path, ['diff', '--stat', range]);
+        const patch = await git(path, ['diff', range]);
+        if (stat.code !== 0) throw new Error(stat.stderr.trim());
+        return { stat: stat.stdout, patch: patch.stdout, localFiles: [] };
+    }
+    // Point de départ de la branche, comparé aux fichiers sur le disque (commits + index + copie de travail).
+    const mergeBase = await git(path, ['merge-base', `origin/${base}`, 'HEAD']);
+    if (mergeBase.code !== 0) throw new Error(mergeBase.stderr.trim() || `no common ancestor with origin/${base}`);
+    const from = mergeBase.stdout.trim();
+    const [stat, patch, changed, untracked] = await Promise.all([
+        git(path, ['diff', '--stat', from]),
+        git(path, ['diff', from]),
+        git(path, ['diff', '--name-only', 'HEAD']),
+        git(path, ['ls-files', '--others', '--exclude-standard']),
+    ]);
     if (stat.code !== 0) throw new Error(stat.stderr.trim());
-    return { stat: stat.stdout, patch: patch.stdout };
+    const newFiles = untracked.stdout.split('\n').filter(Boolean);
+    // Fichiers non suivis : diff « depuis rien » (code 1 quand il y a des différences, c'est normal).
+    const added = await Promise.all(newFiles.slice(0, MAX_UNTRACKED).map((file) => git(path, ['diff', '--no-index', '--', '/dev/null', file]).then((r) => r.stdout)));
+    return {
+        stat: stat.stdout + (newFiles.length ? ` ${newFiles.length} untracked file${newFiles.length !== 1 ? 's' : ''}\n` : ''),
+        patch: [patch.stdout, ...added]
+            .filter((p) => p.trim())
+            .map((p) => (p.endsWith('\n') ? p : `${p}\n`))
+            .join(''),
+        localFiles: [...new Set([...changed.stdout.split('\n').filter(Boolean), ...newFiles])],
+    };
 }

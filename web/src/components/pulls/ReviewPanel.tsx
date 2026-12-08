@@ -1,10 +1,11 @@
 import type { ReactElement } from 'react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useCached } from '../../cache';
 import { api } from '../../api';
 import { reviewKey, useStore } from '../../store';
-import { DiffBrowser, DiffSummary, type Anchor } from '../DiffView';
+import { DiffBrowser, DiffSummary, type Anchor, type DiffNote } from '../DiffView';
 import { Markdown } from '../Markdown';
+import { ViewSwitch } from '../ViewSwitch';
 import { timeAgo } from '../issues/IssueBody';
 import { send } from '../../ws';
 import { codeAt, isCommentable, parseDiff, type DiffFile } from '../../../../shared/diff';
@@ -326,7 +327,7 @@ export function fixDraftsPrompt(drafts: ReviewDraft[], files: DiffFile[], ids: A
     const lines = [
         `Here ${n > 1 ? `are ${n} review comments` : 'is a review comment'} on the diff. Address ${n > 1 ? 'them' : 'it'}: fix what needs fixing, answer the questions.`,
         tracked
-            ? `Then record your answer to each comment with the \`${ANSWER_TOOL}\` tool, in one call: \`done\` with a few words on what you changed ("Implemented" is enough when obvious), \`answered\` for a question or a remark that called for an answer rather than a change, \`partial\` or \`declined\` with the reason. Finally, give a short summary here.`
+            ? `Then post your reply in each comment's thread with the \`${ANSWER_TOOL}\` tool, in one call (I read the replies under each comment in the diff and may answer there): \`done\` with a few words on what you changed ("Implemented" is enough when obvious), \`answered\` for a question or a remark that called for an answer rather than a change, \`partial\` or \`declined\` with the reason. Finally, give a short summary here.`
             : "For any remark you don't act on, explain why in your summary.",
         '',
         '<review_comments>',
@@ -348,52 +349,123 @@ export function fixDraftsPrompt(drafts: ReviewDraft[], files: DiffFile[], ids: A
 /** Nom de l'outil de l'app qui enregistre les réponses (voir server/sessions/appTools.ts). */
 const ANSWER_TOOL = 'mcp__clauded__answer_review_comments';
 
-const STATUS_TEXT: Record<FeedbackStatus, string> = { sent: 'no answer yet', done: 'done', partial: 'partly done', answered: 'answered', declined: 'declined' };
+const STATUS_TEXT: Record<FeedbackStatus, string> = { sent: 'waiting for Claude', done: 'done', partial: 'partly done', answered: 'answered', declined: 'declined' };
+
+/** Message envoyé au chat quand je réponds dans le fil d'un commentaire : le fil entier, pour le contexte. */
+export function threadReplyPrompt(thread: StyleFeedback): string {
+    const where = `\`${thread.path}\` ${rangeLabel(thread.side, thread.startLine, thread.line)}`;
+    const messages = [`**Me:** ${thread.body.trim()}`, ...thread.replies.map((r) => (r.author === 'agent' ? `**You${r.status ? ` (${r.status})` : ''}:** ${r.body.trim()}` : `**Me:** ${r.body.trim()}`))];
+    return [
+        `I replied in the review thread [c${thread.id}] on ${where}:`,
+        '',
+        ...(thread.code ? ['```diff', thread.code, '```', ''] : []),
+        '<review_thread>',
+        messages.join('\n\n'),
+        '</review_thread>',
+        '',
+        `Answer my last message (change the code if it asks for it), then post your reply in the thread with the \`${ANSWER_TOOL}\` tool (id ${thread.id}). In the chat, one line is enough.`,
+    ].join('\n');
+}
 
 /**
- * Historique des commentaires envoyés au chat de l'onglet, avec la réponse de l'agent à chacun
- * (relu à la fin de chaque tour de Claude).
+ * Fils des commentaires envoyés au chat de l'onglet (relus à la fin de chaque tour de Claude, quand
+ * il a pu y répondre) ; `update` remplace un fil modifié ici (réponse, résolution).
  */
-function SentComments({ runId, runState, reloadKey }: { runId: number; runState: string | undefined; reloadKey: number }): ReactElement | null {
-    const [comments, setComments] = useState<StyleFeedback[]>([]);
+function useThreads(runId: number | undefined, runState: string | undefined, reloadKey: number): { threads: StyleFeedback[]; update: (thread: StyleFeedback) => void } {
+    const [threads, setThreads] = useState<StyleFeedback[]>([]);
     useEffect(() => {
-        if (runState === 'running' || runState === 'starting') return;
+        if (runId === undefined || runState === 'running' || runState === 'starting') return;
         let live = true;
         api.runComments(runId)
-            .then((list) => live && setComments(list))
+            .then((list) => live && setThreads(list))
             .catch(() => undefined);
         return () => {
             live = false;
         };
     }, [runId, runState, reloadKey]);
-    if (comments.length === 0) return null;
-    const waiting = comments.filter((c) => c.status === 'sent').length;
+    const update = useCallback((thread: StyleFeedback) => setThreads((list) => list.map((t) => (t.id === thread.id ? thread : t))), []);
+    return { threads, update };
+}
+
+/**
+ * Fil d'un commentaire envoyé au chat, sous sa ligne comme sur GitHub : mon commentaire, les réponses
+ * de Claude (et les miennes), un champ pour répondre (envoyé au chat), et « Resolve » pour le replier.
+ */
+function CommentThread({ thread, outside, busy, onReply, onResolve }: { thread: StyleFeedback; outside: boolean; busy: boolean; onReply: (text: string) => Promise<void>; onResolve: (resolved: boolean) => void }): ReactElement {
+    const [open, setOpen] = useState(thread.resolvedAt === null);
+    const [text, setText] = useState('');
+    const [sending, setSending] = useState(false);
+    useEffect(() => setOpen(thread.resolvedAt === null), [thread.resolvedAt]);
+    const last = thread.replies.at(-1);
+    const waiting = !last || last.author === 'me';
+    const where = `${thread.path}:${thread.startLine !== null && thread.startLine < thread.line ? `${thread.startLine}-${thread.line}` : thread.line}`;
+
+    const reply = async (): Promise<void> => {
+        if (!text.trim() || busy) return;
+        setSending(true);
+        try {
+            await onReply(text.trim());
+            setText('');
+        } finally {
+            setSending(false);
+        }
+    };
+
+    if (!open) {
+        return (
+            <div className="thread resolved">
+                <button className="link thread-toggle" onClick={() => setOpen(true)} title="Show the conversation">
+                    ▸ {outside && <span className="mono">{where} · </span>}
+                    Resolved · {thread.body.trim().split('\n')[0]?.slice(0, 90)}
+                </button>
+            </div>
+        );
+    }
     return (
-        <details className="sent-comments">
-            <summary>
-                Sent comments ({comments.length}
-                {waiting ? `, ${waiting} without an answer` : ''})
-            </summary>
-            <ul>
-                {[...comments].reverse().map((c) => (
-                    <li key={c.id} className={`sent-comment status-${c.status}`}>
-                        <div className="sent-comment-head">
-                            <span className="mono">
-                                {c.path}:{c.startLine !== null && c.startLine < c.line ? `${c.startLine}-${c.line}` : c.line}
-                            </span>
-                            <span className={`sent-comment-status status-${c.status}`}>{STATUS_TEXT[c.status]}</span>
-                            <span className="muted">{timeAgo(c.createdAt)}</span>
-                        </div>
-                        <div className="sent-comment-body">{c.body}</div>
-                        {c.answer && (
-                            <div className="sent-comment-answer">
-                                <Markdown text={c.answer} />
-                            </div>
-                        )}
-                    </li>
-                ))}
-            </ul>
-        </details>
+        <div className={`thread ${waiting ? 'waiting' : ''}`}>
+            <div className="thread-head">
+                {outside && (
+                    <span className="mono" title="The code has changed since: this line is no longer in the diff">
+                        {where}
+                    </span>
+                )}
+                <span className={`sent-comment-status status-${waiting ? 'sent' : thread.status}`}>{waiting ? STATUS_TEXT.sent : STATUS_TEXT[thread.status]}</span>
+                <span className="spacer" />
+                <button className="small" onClick={() => onResolve(thread.resolvedAt === null)} title={thread.resolvedAt === null ? 'Collapse this conversation' : 'Reopen this conversation'}>
+                    {thread.resolvedAt === null ? 'Resolve' : 'Unresolve'}
+                </button>
+            </div>
+            <div className="thread-message me">
+                <div className="thread-author">
+                    You{thread.label ? ` · ${labelText(thread.label)}` : ''} <span className="muted">· {timeAgo(thread.createdAt)}</span>
+                </div>
+                <Markdown text={thread.body} />
+            </div>
+            {thread.replies.map((r) => (
+                <div key={r.id} className={`thread-message ${r.author}`}>
+                    <div className="thread-author">
+                        {r.author === 'agent' ? 'Claude' : 'You'}
+                        {r.author === 'agent' && r.status && <span className={`sent-comment-status status-${r.status}`}>{STATUS_TEXT[r.status]}</span>}
+                        <span className="muted">· {timeAgo(r.createdAt)}</span>
+                    </div>
+                    <Markdown text={r.body} />
+                </div>
+            ))}
+            <textarea
+                className="thread-reply"
+                rows={text ? 3 : 1}
+                value={text}
+                placeholder={busy ? 'Reply… (sent once Claude has finished its turn)' : 'Reply… (Enter to send to the chat, Shift+Enter for a new line)'}
+                onChange={(e) => setText(e.target.value)}
+                onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !e.shiftKey) {
+                        e.preventDefault();
+                        void reply();
+                    }
+                }}
+                disabled={sending}
+            />
+        </div>
     );
 }
 
@@ -408,6 +480,22 @@ interface Props {
      * (`refresh` change quand il faut le relire, par exemple à la fin d'un tour de Claude).
      */
     source: { kind: 'pr' } | { kind: 'local'; base: string; refresh: string };
+    /**
+     * PR ouverte dans un onglet avec worktree : le diff peut montrer, à la place de celui de GitHub,
+     * celui du worktree avec ses changements pas commités ni poussés (`refresh` : quand le relire).
+     */
+    worktree?: { refresh: string };
+}
+
+const LOCAL_KEY = 'diff-with-local';
+
+/** Préférence « avec les changements locaux » (oui par défaut), commune à tous les onglets. */
+function readWithLocal(): boolean {
+    try {
+        return localStorage.getItem(LOCAL_KEY) !== '0';
+    } catch {
+        return true;
+    }
 }
 
 /**
@@ -417,7 +505,7 @@ interface Props {
  *
  * Les brouillons sont rangés par PR ; sans PR, sous la clé `-runId` (rattachés à la PR dès qu'elle existe).
  */
-export function ReviewPanel({ repoId, runId, prNumber, source }: Props): ReactElement {
+export function ReviewPanel({ repoId, runId, prNumber, source, worktree }: Props): ReactElement {
     const local = source.kind === 'local' ? source : null;
     // Clé des brouillons : la PR, sinon l'onglet (en négatif pour ne jamais croiser un numéro de PR).
     const scope = prNumber ?? -(runId ?? 0);
@@ -433,11 +521,41 @@ export function ReviewPanel({ repoId, runId, prNumber, source }: Props): ReactEl
     const [falsePositives, setFalsePositives] = useState<FalsePositivesInfo | null>(null);
 
     const [attempt, retry] = useRetry();
+    const [withLocal, setWithLocalState] = useState(readWithLocal);
+    const setWithLocal = (value: boolean): void => {
+        setWithLocalState(value);
+        try {
+            localStorage.setItem(LOCAL_KEY, value ? '1' : '0');
+        } catch {
+            // préférence non gardée
+        }
+    };
+    // Diff du dossier de l'onglet (commits, et changements locaux si demandé) ; pour une PR, seulement
+    // avec un worktree et les changements locaux, sinon celui de GitHub.
+    const runDiff = runId !== undefined && (local !== null || (worktree !== undefined && withLocal));
+    const localRefresh = local?.refresh ?? (runDiff ? worktree?.refresh : undefined);
     // Diff en cache côté page : un retour sur l'onglet le réaffiche aussitôt, puis le relit.
-    const localRefresh = local?.refresh;
-    const diffKey = localRefresh !== undefined ? (runId !== undefined ? `run-diff:${runId}:${local?.base ?? ''}` : null) : prNumber !== null ? `pr-diff:${repoId}:${prNumber}` : null;
-    const diffRead = useCached<string>(diffKey, () => (localRefresh !== undefined ? api.diff(runId ?? 0) : api.pullDiff(repoId, prNumber ?? 0)).then((r) => r.patch));
-    const patch = diffRead.data;
+    const diffKey = runDiff ? `run-diff:${runId}:${local?.base ?? 'pr'}:${withLocal ? 'local' : 'commits'}` : prNumber !== null ? `pr-diff:${repoId}:${prNumber}` : null;
+    const diffRead = useCached<{ patch: string; localFiles: string[] }>(diffKey, () =>
+        runDiff ? api.diff(runId ?? 0, withLocal) : api.pullDiff(repoId, prNumber ?? 0).then((r) => ({ patch: r.patch, localFiles: [] })),
+    );
+    const patch = diffRead.data?.patch;
+    const localFiles = useMemo(() => new Set(diffRead.data?.localFiles ?? []), [diffRead.data]);
+    // Tous les changements (commités ou non, poussés ou non), ou seulement les commits (pour une PR : ce qu'a GitHub).
+    const scopeSwitch =
+        local !== null || worktree !== undefined ? (
+            <ViewSwitch<'all' | 'committed'>
+                label="Changes shown"
+                value={withLocal ? 'all' : 'committed'}
+                onChange={(v) => setWithLocal(v === 'all')}
+                options={[
+                    { value: 'all', label: 'With local changes', title: 'Everything in the worktree: commits, plus changes not committed or not pushed yet (files marked “local”)' },
+                    local !== null
+                        ? { value: 'committed', label: 'Committed', title: 'Only the commits of the branch (pushed or not)' }
+                        : { value: 'committed', label: 'On GitHub', title: 'The PR diff on GitHub: only what is pushed' },
+                ]}
+            />
+        ) : null;
     const loadDiff = diffRead.reload;
     const error = patch === undefined ? (diffRead.error ?? (diffKey === null ? 'no diff to show' : undefined)) : undefined;
     // Diff local : relu quand l'onglet le demande (fin d'un tour de Claude…), pas au premier rendu.
@@ -467,6 +585,13 @@ export function ReviewPanel({ repoId, runId, prNumber, source }: Props): ReactEl
     }, [repoId]);
 
     const files = useMemo(() => (patch?.trim() ? parseDiff(patch) : []), [patch]);
+    const { threads, update: updateThread } = useThreads(runId, runState, sentKey);
+    // Sous les lignes du diff : les fils des commentaires déjà envoyés, puis les brouillons.
+    const drafts = review?.drafts;
+    const notes = useMemo<DiffNote[]>(
+        () => [...threads.map((t) => ({ key: `t${t.id}`, path: t.path, side: t.side, line: t.line })), ...(drafts ?? []).map((d) => ({ key: `d${d.id}`, path: d.path, side: d.side, line: d.line }))],
+        [threads, drafts],
+    );
 
     const act = async (action: () => Promise<ReviewState>): Promise<void> => {
         try {
@@ -508,7 +633,25 @@ export function ReviewPanel({ repoId, runId, prNumber, source }: Props): ReactEl
         // Confiés à Claude : ils quittent les brouillons (sinon ils partiraient aussi à la publication).
         await act(() => api.deleteDrafts(repoId, scope, drafts.map((d) => d.id)));
         setSentKey((k) => k + 1);
-        notify(`${drafts.length} comment${drafts.length !== 1 ? 's' : ''} sent to chat; Claude's answers appear under “Sent comments”.`, { kind: 'info', runId });
+        notify(`${drafts.length} comment${drafts.length !== 1 ? 's' : ''} sent to chat; Claude replies under each one in the diff.`, { kind: 'info', runId });
+    };
+
+    const replyInThread = async (thread: StyleFeedback, text: string): Promise<void> => {
+        if (runId === undefined) return;
+        try {
+            const updated = await api.replyToComment(thread.id, text);
+            updateThread(updated);
+            send({ type: 'prompt', runId, text: threadReplyPrompt(updated) });
+        } catch (e) {
+            notify(String(e), runId);
+            throw e;
+        }
+    };
+
+    const resolveThread = (thread: StyleFeedback, resolved: boolean): void => {
+        api.resolveComment(thread.id, resolved)
+            .then(updateThread)
+            .catch((e: unknown) => notify(String(e), runId));
     };
 
     // Clic : commente la ligne ; Maj+clic sur le même fichier et le même côté : étend jusqu'à elle.
@@ -524,9 +667,28 @@ export function ReviewPanel({ repoId, runId, prNumber, source }: Props): ReactEl
 
     if (error) return <ErrorBox error={error} onRetry={loadDiff} />;
     if (patch === undefined || !review) return <div className="muted pad">loading diff…</div>;
-    if (local && !patch.trim()) return <div className="muted pad">No commits relative to origin/{local.base} (uncommitted changes don't show here).</div>;
+    if (local && !patch.trim()) {
+        return (
+            <div className="pad">
+                <div className="review-row-top">{scopeSwitch}</div>
+                <div className="muted">{withLocal ? `No changes relative to origin/${local.base}, committed or not.` : `No commits relative to origin/${local.base} (switch to “With local changes” to see uncommitted work).`}</div>
+            </div>
+        );
+    }
 
     const outside = review.drafts.filter((d) => !isCommentable(files, d.path, d.side, d.line));
+    // Fils dont la ligne n'est plus dans le diff (le code a changé depuis) : au-dessus du diff, comme les brouillons hors diff.
+    const outsideThreads = threads.filter((t) => !isCommentable(files, t.path, t.side, t.line));
+    const renderThread = (thread: StyleFeedback, isOutside = false): ReactElement => (
+        <CommentThread key={`t${thread.id}`} thread={thread} outside={isOutside} busy={busy} onReply={(text) => replyInThread(thread, text)} onResolve={(resolved) => resolveThread(thread, resolved)} />
+    );
+    const renderNote = (note: DiffNote): ReactElement => {
+        const id = Number(note.key.slice(1));
+        const thread = note.key.startsWith('t') ? threads.find((t) => t.id === id) : undefined;
+        if (thread) return renderThread(thread);
+        const draft = review.drafts.find((d) => d.id === id);
+        return draft ? renderDraft(draft) : <Fragment key={note.key} />;
+    };
     const counts = LABELS.map((label) => ({ label, n: review.drafts.filter((d) => d.label === label).length })).filter((c) => c.n > 0);
     const toSend = review.drafts.filter((d) => d.body.trim()).length;
     const busy = runState === 'running' || runState === 'starting';
@@ -576,8 +738,9 @@ export function ReviewPanel({ repoId, runId, prNumber, source }: Props): ReactEl
             <div className="review-head">
                 {local && (
                     <div className="review-row-top">
+                        {scopeSwitch}
                         <span className="muted">
-                            Commits relative to <span className="mono">origin/{local.base}</span>
+                            relative to <span className="mono">origin/{local.base}</span>
                         </span>
                         <span className="spacer" />
                         <DiffSummary files={files} />
@@ -586,6 +749,7 @@ export function ReviewPanel({ repoId, runId, prNumber, source }: Props): ReactEl
                 )}
                 {prNumber !== null && (
                     <div className="review-row-top">
+                        {!local && scopeSwitch}
                         <select value={review.event} onChange={(e) => void act(() => api.patchReview(repoId, prNumber, { event: e.target.value as ReviewEvent }))}>
                             {EVENTS.map((e) => (
                                 <option key={e.value} value={e.value}>
@@ -649,7 +813,6 @@ export function ReviewPanel({ repoId, runId, prNumber, source }: Props): ReactEl
                         {prNumber !== null && <span className="muted">or publish them on the PR</span>}
                     </div>
                 )}
-                {runId !== undefined && <SentComments runId={runId} runState={runState} reloadKey={sentKey} />}
                 {prNumber !== null && (
                     <textarea
                         className="review-body"
@@ -663,11 +826,13 @@ export function ReviewPanel({ repoId, runId, prNumber, source }: Props): ReactEl
             </div>
             <DiffBrowser
                 files={files}
-                review={{ drafts: review.drafts, adding, onAdd, renderDraft: (d) => renderDraft(d), renderNew }}
+                review={{ drafts: notes, adding, onAdd, renderDraft: renderNote, renderNew }}
+                localFiles={localFiles}
                 before={
-                    outside.length > 0 && (
+                    outside.length + outsideThreads.length > 0 && (
                         <div className="review-outside">
-                            <div className="sidebar-section">Outside the diff ({outside.length})</div>
+                            <div className="sidebar-section">Outside the diff ({outside.length + outsideThreads.length})</div>
+                            {outsideThreads.map((t) => renderThread(t, true))}
                             {outside.map((d) => renderDraft(d, true))}
                         </div>
                     )

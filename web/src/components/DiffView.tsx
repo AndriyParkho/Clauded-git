@@ -2,7 +2,7 @@ import '../styles/diff.css';
 import type { MouseEvent, ReactElement, ReactNode } from 'react';
 import { createContext, Fragment, memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { DiffFile, DiffHunk } from '../../../shared/diff';
-import type { DraftSide, ReviewDraft } from '../../../shared/protocol';
+import type { DraftSide } from '../../../shared/protocol';
 import { ResizeHandle, useSize } from './ResizeHandle';
 import { useHighlight, type Highlighted } from './diffHighlight';
 
@@ -12,20 +12,31 @@ const LARGE_FILE_LINES = 400;
 /** Une ligne (ou une plage, de `startLine` à `line`) du diff où ancrer un commentaire. */
 export type Anchor = { path: string; side: DraftSide; line: number; startLine?: number | null };
 
+/**
+ * Ce qui s'affiche sous une ligne du diff : un brouillon de review, ou le fil d'un commentaire déjà
+ * envoyé au chat. Le diff ne connaît que l'ancrage ; le rendu revient à l'appelant.
+ */
+export interface DiffNote {
+    key: string;
+    path: string;
+    side: DraftSide;
+    line: number;
+}
+
 /** Ce qu'il faut pour commenter le diff (review d'une PR) ; sans, le diff est en lecture seule. */
 export interface DiffDrafts {
-    drafts: ReviewDraft[];
+    drafts: DiffNote[];
     adding: Anchor | null;
     /** `extend` : Maj+clic, étend la ligne en cours de commentaire jusqu'à celle-ci (même fichier, même côté). */
     onAdd: (anchor: Anchor, extend: boolean) => void;
-    renderDraft: (draft: ReviewDraft) => ReactElement;
+    renderDraft: (note: DiffNote) => ReactElement;
     renderNew: (anchor: Anchor) => ReactElement;
 }
 
 /** `unified` : une colonne ; `split` : ancienne version à gauche, nouvelle à droite. */
 export type DiffMode = 'unified' | 'split';
 
-const NO_DRAFTS: ReviewDraft[] = [];
+const NO_DRAFTS: DiffNote[] = [];
 
 // ---------------------------------------------------------------------------------------------
 // Ce qu'on calcule une fois par fichier (stats, largeur des numéros, empreinte du contenu)
@@ -104,8 +115,8 @@ function HunkHeader({ header }: { header: string }): ReactElement {
 const STATUS: Record<string, string> = { added: 'new', deleted: 'deleted', renamed: 'renamed' };
 
 /** Brouillons d'un fichier rangés par ligne (`RIGHT:12`, `LEFT:7`), dans l'ordre de la review. */
-function indexDrafts(drafts: ReviewDraft[], path: string): Map<string, ReviewDraft[]> {
-    const index = new Map<string, ReviewDraft[]>();
+function indexDrafts(drafts: DiffNote[], path: string): Map<string, DiffNote[]> {
+    const index = new Map<string, DiffNote[]>();
     for (const draft of drafts) {
         if (draft.path !== path) continue;
         const key = `${draft.side}:${draft.line}`;
@@ -181,7 +192,7 @@ const FileBody = memo(function FileBody({ file, review, adding, mode }: BodyProp
 
     // Largeur des colonnes de numéros selon le plus grand numéro du fichier.
     const numWidth = `${String(info.maxLine).length + 2}ch`;
-    const at = (side: DraftSide, line: number | null): ReviewDraft[] => (line === null ? NO_DRAFTS : (drafts?.get(`${side}:${line}`) ?? NO_DRAFTS));
+    const at = (side: DraftSide, line: number | null): DiffNote[] => (line === null ? NO_DRAFTS : (drafts?.get(`${side}:${line}`) ?? NO_DRAFTS));
     const isAdding = (side: DraftSide, line: number | null): boolean => line !== null && adding !== null && adding.path === file.path && adding.side === side && adding.line === line;
     const inRange = (side: DraftSide, line: number | null): boolean =>
         line !== null && adding !== null && adding.path === file.path && adding.side === side && line >= (adding.startLine ?? adding.line) && line <= adding.line;
@@ -348,10 +359,12 @@ interface FileDiffProps {
     onSeen?: (file: DiffFile, seen: boolean) => void;
     /** Ligne en cours de commentaire, si elle est dans ce fichier ; à défaut, `review.adding`. */
     adding?: Anchor | null;
+    /** Le fichier a des changements pas encore commités (diff « avec les changements locaux »). */
+    local?: boolean;
 }
 
 /** Un fichier du diff, façon GitHub : numéros ancien / nouveau, signe, code ; brouillons sous leur ligne. */
-export const FileDiff = memo(function FileDiff({ file, review, reveal, mode = 'unified', seen = false, onSeen, adding }: FileDiffProps): ReactElement {
+export const FileDiff = memo(function FileDiff({ file, review, reveal, mode = 'unified', seen = false, onSeen, adding, local = false }: FileDiffProps): ReactElement {
     const allDrafts = review?.drafts;
     const draftCount = useMemo(() => allDrafts?.filter((d) => d.path === file.path).length ?? 0, [allDrafts, file.path]);
     const info = fileInfo(file);
@@ -396,6 +409,11 @@ export const FileDiff = memo(function FileDiff({ file, review, reveal, mode = 'u
                         <span className="diff-file-name">{file.path.slice(slash + 1)}</span>
                     </span>
                     {STATUS[file.status] && <span className={`diff-status ${file.status}`}>{STATUS[file.status]}</span>}
+                    {local && (
+                        <span className="diff-status local" title="Has changes that are not committed yet">
+                            local
+                        </span>
+                    )}
                     {draftCount > 0 && <span className="draft-count">{draftCount} 💬</span>}
                     <Counts added={info.added} removed={info.removed} />
                 </button>
@@ -610,7 +628,7 @@ function useStableFiles(files: DiffFile[]): DiffFile[] {
  * pour y aller, fichiers vus atténués), fichiers à droite en unifié ou côte à côte. `before`
  * s'affiche en tête de la liste des fichiers.
  */
-export function DiffBrowser({ files: incoming, review, before }: { files: DiffFile[]; review?: DiffDrafts; before?: ReactNode }): ReactElement {
+export function DiffBrowser({ files: incoming, review, before, localFiles }: { files: DiffFile[]; review?: DiffDrafts; before?: ReactNode; localFiles?: Set<string> }): ReactElement {
     const files = useStableFiles(incoming);
     const [treeOpen, setTreeOpen] = useState(readTreeOpen);
     const [mode, setMode] = useState(readMode);
@@ -826,6 +844,7 @@ export function DiffBrowser({ files: incoming, review, before }: { files: DiffFi
                                 mode={mode}
                                 seen={seen.has(file.path)}
                                 onSeen={onSeen}
+                                local={localFiles?.has(file.path) ?? false}
                                 {...(stableReview ? { review: stableReview, adding: reviewAdding?.path === file.path ? reviewAdding : null } : {})}
                                 {...(reveal?.path === file.path ? { reveal: reveal.n } : {})}
                             />

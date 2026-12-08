@@ -2,17 +2,20 @@ import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import {
     getSessionMessages,
+    type CanUseTool,
     type EffortLevel,
     type HookCallbackMatcher,
     query,
     type PermissionMode,
     type PermissionResult,
+    type PermissionUpdate,
     type Query,
     type SDKMessage,
     type SessionMessage,
     type SlashCommand,
 } from '@anthropic-ai/claude-agent-sdk';
 import { artifactInstructions } from '../artifacts.js';
+import { approvalSettings, planAutoApproval, saveApprovalSettings } from '../approval.js';
 import { DEFAULT_EFFORT } from '../config.js';
 import { getRepo, getRun, updateRun } from '../db.js';
 import { probeUsage, readUsage } from './account.js';
@@ -22,19 +25,63 @@ import { APP_MCP, appMcpServer } from './appTools.js';
 import { createdIssue, createdIssueInHistory } from './links.js';
 import { readAiTitle, wantsAiTitle } from './title.js';
 import { CONTEXT_HINTS, sessionMcp } from './scope.js';
-import type { AccountUsage, AskRequest, ImageAttachment, McpAction, McpServerInfo, McpStatus, ModelChoice, PermissionEvent, Run, SlashCommandInfo, UsageInfo } from '../../shared/protocol.js';
+import type { AccountUsage, ApprovalSettings, AskRequest, ImageAttachment, McpAction, McpServerInfo, McpStatus, ModelChoice, Run, SlashCommandInfo, UsageInfo } from '../../shared/protocol.js';
 
 /** Outils dont l'appel est une question à l'utilisateur, à afficher comme une carte dans le chat. */
 const ASK_TOOLS = new Set(['AskUserQuestion', 'ExitPlanMode']);
+const INTERRUPTED = 'Interrupted.';
+
+const clipEnd = (text: string): string => (text.length > 400 ? `…${text.slice(-400)}` : text);
+
+/** Texte des blocs `text` d'un message (chaîne ou liste de blocs). */
+function textOf(content: unknown): string {
+    if (typeof content === 'string') return content.trim();
+    if (!Array.isArray(content)) return '';
+    return (content as Array<{ type?: string; text?: string }>)
+        .filter((block) => block.type === 'text' && block.text)
+        .map((block) => block.text!.trim())
+        .join('\n')
+        .trim();
+}
+
+/**
+ * Ce qui explique une demande : le dernier texte de Claude dans le tour en cours, sinon le message
+ * de l'utilisateur qui a lancé ce tour (une demande faite avant que Claude ait rien écrit, par un
+ * sous-agent par exemple). On ne remonte jamais au-delà du dernier message de l'utilisateur.
+ */
+function lastWords(messages: SDKMessage[]): string | undefined {
+    for (let i = messages.length - 1; i >= Math.max(0, messages.length - 200); i--) {
+        const message = messages[i]!;
+        if (message.type === 'assistant') {
+            const text = textOf(message.message.content);
+            if (text) return clipEnd(text);
+        } else if (message.type === 'user' && message.parent_tool_use_id === null) {
+            // Un résultat d'outil arrive aussi en message `user` : seul un vrai message compte.
+            const text = textOf(message.message.content);
+            if (text) return `You asked: ${clipEnd(text)}`;
+        }
+    }
+    return undefined;
+}
+
 /** Nombre de messages gardés en mémoire par session, pour rejouer un onglet rouvert. */
 const BUFFER_LIMIT = 3000;
+
+interface PendingAsk {
+    ask: AskRequest;
+    resolve: (result: PermissionResult) => void;
+    /** Règles « toujours autoriser » proposées par le SDK pour une demande de permission. */
+    suggestions?: PermissionUpdate[];
+    /** Auto-approbation programmée. */
+    timer?: NodeJS.Timeout;
+}
 
 interface Live {
     run: Run;
     q: Query;
     queue: PromptQueue;
     messages: SDKMessage[];
-    asks: Map<string, { ask: AskRequest; resolve: (result: PermissionResult) => void }>;
+    asks: Map<string, PendingAsk>;
     commands: SlashCommandInfo[];
     models: ModelChoice[];
     usage?: UsageInfo;
@@ -46,7 +93,7 @@ export interface ManagerEvents {
     run: [run: Run];
     ask: [ask: AskRequest];
     askResolved: [runId: number, requestId: string];
-    permission: [event: PermissionEvent];
+    approval: [settings: ApprovalSettings];
     commands: [runId: number, commands: SlashCommandInfo[]];
     models: [runId: number, models: ModelChoice[]];
     /** La conversation de l'onglet repart de zéro (`/clear`) : les clients rejouent l'onglet. */
@@ -60,6 +107,8 @@ export interface AnswerParams {
     allow: boolean;
     updatedInput?: Record<string, unknown> | undefined;
     message?: string | undefined;
+    /** Demande de permission : retenir la règle proposée pour le reste de la session. */
+    remember?: boolean | undefined;
 }
 
 /** Un message relu depuis le transcript d'une session, remis dans la forme des messages du SDK. */
@@ -180,7 +229,7 @@ export class SessionManager extends EventEmitter<ManagerEvents> {
                 onlyMcp,
                 appMcp: appMcp ? { [APP_MCP]: appMcp } : undefined,
                 includePartialMessages: true,
-                canUseTool: (tool, input) => this.decidePermission(live, tool, input),
+                canUseTool: (tool, input, options) => this.decidePermission(live, tool, input, options),
                 appendSystemPrompt: [artifactInstructions(run.id), CONTEXT_HINTS, ...(intent ? [intent] : [])].join('\n\n'),
                 hooks,
             }),
@@ -352,22 +401,74 @@ export class SessionManager extends EventEmitter<ManagerEvents> {
         this.emit('mcp', status);
     }
 
-    /** Répond à une question de Claude ou à une demande de validation de plan. */
-    answer(runId: number, requestId: string, params: AnswerParams): void {
+    /**
+     * Répond à une question de Claude, à un plan ou à une demande de permission. `false` : elle était
+     * déjà réglée (auto-approuvée juste avant le clic, répondue dans une autre fenêtre, tour interrompu).
+     */
+    answer(runId: number, requestId: string, params: AnswerParams): boolean {
         const live = this.live.get(runId);
         const pending = live?.asks.get(requestId);
-        if (!live || !pending) throw new Error(`question ${requestId} not found`);
-        live.asks.delete(requestId);
+        if (!live || !pending) return false;
         if (params.allow) {
             const result: PermissionResult = { behavior: 'allow', updatedInput: params.updatedInput ?? pending.ask.input };
             // Un plan validé enchaîne sur l'implémentation : on sort du plan mode pour la session.
             if (pending.ask.tool === 'ExitPlanMode') result.updatedPermissions = [{ type: 'setMode', mode: 'acceptEdits', destination: 'session' }];
-            pending.resolve(result);
+            else if (params.remember && pending.suggestions?.length) result.updatedPermissions = pending.suggestions;
+            this.settle(live, pending, result);
         } else {
-            pending.resolve({ behavior: 'deny', message: params.message ?? 'Denied by the user.' });
+            this.settle(live, pending, { behavior: 'deny', message: params.message ?? 'Denied by the user.' });
         }
-        this.emit('askResolved', runId, requestId);
-        if (live.asks.size === 0) this.patch(live, { state: 'running' });
+        return true;
+    }
+
+    /**
+     * Suspend l'auto-approbation d'une demande : elle attend désormais une réponse, comme si
+     * l'auto-approbation était désactivée.
+     */
+    hold(runId: number, requestId: string): void {
+        const live = this.live.get(runId);
+        const pending = live?.asks.get(requestId);
+        if (!live || !pending || !pending.ask.autoAt) return;
+        this.toManual(live, pending);
+    }
+
+    approvalSettings(): ApprovalSettings {
+        return approvalSettings();
+    }
+
+    /** Change les réglages d'auto-approbation ; désactivée, les demandes en cours attendent un clic. */
+    setApproval(settings: Partial<ApprovalSettings>): ApprovalSettings {
+        const saved = saveApprovalSettings(settings);
+        for (const live of this.live.values()) if (!this.autoApproves(live)) this.holdAll(live);
+        this.emit('approval', saved);
+        return saved;
+    }
+
+    /** Auto-approbation propre à un onglet (`null` : suit le réglage global). */
+    setRunApproval(runId: number, auto: boolean | null): void {
+        const live = this.live.get(runId);
+        if (!live) {
+            const run = updateRun(runId, { autoApprove: auto });
+            if (run) this.emit('run', run);
+            return;
+        }
+        this.patch(live, { autoApprove: auto });
+        if (!this.autoApproves(live)) this.holdAll(live);
+    }
+
+    private autoApproves(live: Live): boolean {
+        return live.run.autoApprove ?? approvalSettings().auto;
+    }
+
+    private holdAll(live: Live): void {
+        for (const pending of live.asks.values()) if (pending.ask.autoAt) this.toManual(live, pending);
+    }
+
+    /** Demandes en attente de tous les onglets ouverts (pour une page qui se connecte). */
+    pendingAsks(): AskRequest[] {
+        const asks: AskRequest[] = [];
+        for (const live of this.live.values()) for (const pending of live.asks.values()) asks.push(pending.ask);
+        return asks;
     }
 
     async setPermissionMode(runId: number, mode: PermissionMode): Promise<void> {
@@ -430,7 +531,10 @@ export class SessionManager extends EventEmitter<ManagerEvents> {
         if (!live) return;
         this.live.delete(runId);
         live.queue.close();
-        for (const pending of live.asks.values()) pending.resolve({ behavior: 'deny', message: 'Session closed.' });
+        for (const pending of live.asks.values()) {
+            clearTimeout(pending.timer);
+            pending.resolve({ behavior: 'deny', message: 'Session closed.' });
+        }
         live.asks.clear();
         try {
             live.q.close();
@@ -459,17 +563,71 @@ export class SessionManager extends EventEmitter<ManagerEvents> {
 
     // -----------------------------------------------------------------------------------------
 
-    private decidePermission(live: Live, tool: string, input: Record<string, unknown>): Promise<PermissionResult> {
-        if (!ASK_TOOLS.has(tool)) {
-            this.emit('permission', { runId: live.run.id, tool, input, at: new Date().toISOString() });
-            return Promise.resolve({ behavior: 'allow', updatedInput: input });
-        }
+    /**
+     * Le SDK ne passe ici que ce que les règles et le mode de permission n'ont pas déjà réglé. Les
+     * questions et les plans attendent toujours l'utilisateur ; les demandes de permission sont
+     * approuvées après un délai aléatoire si l'auto-approbation est active, sinon elles attendent
+     * un clic (l'onglet passe alors « en attente », ce qui déclenche les notifications).
+     */
+    private decidePermission(live: Live, tool: string, input: Record<string, unknown>, options: Parameters<CanUseTool>[2]): Promise<PermissionResult> {
         const ask: AskRequest = { id: randomUUID(), runId: live.run.id, tool, input, createdAt: new Date().toISOString() };
+        const pending: PendingAsk = { ask, resolve: () => undefined };
+        if (!ASK_TOOLS.has(tool)) {
+            const cwd = live.run.worktree ?? live.run.cwd;
+            const context = lastWords(live.messages);
+            ask.permission = {
+                cwd,
+                ...(context ? { context } : {}),
+                ...(options.title ? { title: options.title } : {}),
+                ...(options.displayName ? { displayName: options.displayName } : {}),
+                ...(options.description ? { description: options.description } : {}),
+                ...(options.decisionReason ? { reason: options.decisionReason } : {}),
+                ...(options.blockedPath ? { blockedPath: options.blockedPath } : {}),
+                canRemember: (options.suggestions?.length ?? 0) > 0,
+            };
+            if (options.suggestions?.length) pending.suggestions = options.suggestions;
+            if (this.autoApproves(live)) {
+                const at = planAutoApproval();
+                ask.autoAt = new Date(at).toISOString();
+                pending.timer = setTimeout(() => {
+                    if (live.asks.get(ask.id) === pending) this.settle(live, pending, { behavior: 'allow', updatedInput: input }, true);
+                }, at - Date.now());
+            }
+        }
         return new Promise((resolve) => {
-            live.asks.set(ask.id, { ask, resolve });
-            this.patch(live, { state: 'waiting' });
+            pending.resolve = resolve;
+            live.asks.set(ask.id, pending);
+            // Tour interrompu : la demande n'a plus d'objet.
+            options.signal.addEventListener(
+                'abort',
+                () => {
+                    if (live.asks.get(ask.id) === pending) this.settle(live, pending, { behavior: 'deny', message: INTERRUPTED });
+                },
+                { once: true },
+            );
+            // La demande d'abord, l'état ensuite : quand l'onglet passe « en attente », la page sait déjà pourquoi.
             this.emit('ask', ask);
+            if (!ask.autoAt) this.patch(live, { state: 'waiting' });
         });
+    }
+
+    /** Règle une demande en attente et, s'il n'en reste aucune qui attend l'utilisateur, relance l'onglet. */
+    private settle(live: Live, pending: PendingAsk, result: PermissionResult, auto = false): void {
+        clearTimeout(pending.timer);
+        live.asks.delete(pending.ask.id);
+        pending.resolve(result);
+        this.emit('askResolved', live.run.id, pending.ask.id);
+        const waitsForUser = [...live.asks.values()].some((p) => !p.ask.autoAt);
+        if (!waitsForUser && live.run.state === 'waiting' && this.live.get(live.run.id) === live) this.patch(live, { state: 'running' });
+    }
+
+    private toManual(live: Live, pending: PendingAsk): void {
+        clearTimeout(pending.timer);
+        delete pending.timer;
+        const { autoAt: _, ...ask } = pending.ask;
+        pending.ask = ask;
+        this.emit('ask', ask);
+        if (live.run.state !== 'waiting') this.patch(live, { state: 'waiting' });
     }
 
     /**

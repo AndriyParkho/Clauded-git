@@ -1,0 +1,83 @@
+/* ---------------------------------------------------------------------------------------------
+   Demandes de permission (ApprovalBar.tsx, carte du chat) et réglage de l'auto-approbation
+   --------------------------------------------------------------------------------------------- */
+
+/* En haut, centrée, au-dessus des pages mais sous les fenêtres modales (40) et les toasts (80). */
+.approval-bar {
+    --approval-tone: var(--warn);
+    position: fixed; top: 10px; left: 50%; transform: translateX(-50%); z-index: 35;
+    width: min(680px, calc(100vw - 32px));
+    display: flex; flex-direction: column; gap: 8px;
+    padding: 10px 12px; border-radius: var(--radius);
+    background: var(--panel-2); color: var(--fg); font-size: 13px;
+    border: 1px solid color-mix(in srgb, var(--approval-tone) 55%, var(--line-strong));
+    border-top: 3px solid var(--approval-tone);
+    box-shadow: var(--shadow-lg);
+    animation: approval-in 160ms ease-out;
+    overflow: hidden;
+}
+.approval-bar.auto { --approval-tone: var(--accent); opacity: 0.96; }
+@keyframes approval-in { from { opacity: 0; transform: translate(-50%, -8px); } to { opacity: 1; transform: translate(-50%, 0); } }
+
+.approval-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.approval-head strong { color: var(--fg-strong); white-space: nowrap; }
+.approval-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--approval-tone); flex: none; }
+.approval-bar.manual .approval-dot { animation: approval-pulse 1.4s ease-in-out infinite; }
+@keyframes approval-pulse { 50% { box-shadow: 0 0 0 5px color-mix(in srgb, var(--approval-tone) 25%, transparent); } }
+.approval-tab {
+    background: none; border: none; padding: 0 2px; color: var(--accent); font-size: 13px;
+    min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.approval-tab:hover { text-decoration: underline; }
+.approval-more { font-size: 12px; color: var(--dim); white-space: nowrap; }
+.approval-spacer { flex: 1; }
+.approval-auto { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--dim); cursor: pointer; white-space: nowrap; }
+
+.approval-tool { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.approval-tool-name { font-weight: 600; color: var(--fg-strong); white-space: nowrap; }
+.approval-detail { color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+
+.approval-command-wrap { position: relative; }
+.approval-command {
+    margin: 0; padding: 8px 36px 8px 10px; max-height: 9.5em; overflow: auto;
+    background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius-sm);
+    font-family: var(--mono); font-size: 12.5px;
+    white-space: pre-wrap; overflow-wrap: anywhere; user-select: text;
+}
+.approval-copy { position: absolute; top: 4px; right: 4px; }
+.approval-note { font-size: 12px; color: var(--warn); overflow-wrap: anywhere; }
+
+.approval-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.approval-actions kbd { margin-left: 4px; }
+.approval-countdown { margin-left: auto; font-size: 12px; color: var(--dim); font-variant-numeric: tabular-nums; }
+
+/* Compte à rebours de l'auto-approbation : la barre se vide jusqu'à l'approbation. */
+.approval-progress { position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: transparent; }
+.approval-progress i {
+    display: block; height: 100%; background: var(--approval-tone); transform-origin: left;
+    animation-name: approval-countdown; animation-timing-function: linear; animation-fill-mode: forwards;
+}
+@keyframes approval-countdown { from { transform: scaleX(1); } to { transform: scaleX(0); } }
+
+/* Demande d'un autre onglet : d'où elle vient et ce que Claude disait juste avant. */
+.approval-context { display: flex; flex-direction: column; gap: 4px; }
+.approval-where { font-size: 12px; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.approval-words {
+    margin: 0; padding: 4px 10px; border-left: 2px solid var(--line-strong); color: var(--fg);
+    font-size: 12.5px; max-height: 4.6em; overflow: auto; white-space: pre-wrap;
+}
+/* Onglet affiché : le fil montre déjà le contexte, la barre se fait plus discrète. */
+.approval-bar.here { border-top-width: 2px; }
+
+/* Carte dans le fil du chat */
+.ask.permission-card { border-left: 3px solid var(--warn); }
+.ask.permission-card.auto { border-left-color: var(--accent); }
+
+/* Réglages → Approvals */
+.approval-pref { display: flex; flex-direction: column; gap: 6px; max-width: 760px; }
+.approval-pref-range { display: flex; align-items: center; gap: 6px; padding-left: 40px; font-size: 12.5px; color: var(--dim); }
+.approval-pref-range input { width: 64px; }
+
+@media (prefers-reduced-motion: reduce) {
+    .approval-bar, .approval-bar.manual .approval-dot { animation: none; }
+}

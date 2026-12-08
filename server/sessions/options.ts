@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { CanUseTool, EffortLevel, HookCallbackMatcher, HookEvent, McpServerConfig, Options, PermissionMode, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
-import type { ImageAttachment } from '../../shared/protocol.js';
+import { DEFAULT_PERMISSION_MODE, type ImageAttachment } from '../../shared/protocol.js';
 
 type MessageParam = SDKUserMessage['message'];
 
@@ -82,7 +82,7 @@ export function sessionOptions(params: SessionParams): Options {
         cwd: params.cwd,
         systemPrompt: { type: 'preset', preset: 'claude_code', ...(params.appendSystemPrompt ? { append: params.appendSystemPrompt } : {}) },
         settingSources: ['user', 'project', 'local'],
-        permissionMode: params.permissionMode ?? 'default',
+        permissionMode: params.permissionMode ?? DEFAULT_PERMISSION_MODE,
         canUseTool: params.canUseTool,
         includePartialMessages: params.includePartialMessages ?? false,
         // Une app lancée depuis un terminal Claude Code ne doit pas passer pour une session imbriquée.

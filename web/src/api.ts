@@ -195,7 +195,8 @@ export const api = {
     deleteRun: (id: number) => request<{ ok: true }>('DELETE', `/api/runs/${id}`),
 
     worktree: (id: number) => request<WorktreeInfo>('GET', `/api/runs/${id}/worktree`),
-    diff: (id: number) => request<{ stat: string; patch: string }>('GET', `/api/runs/${id}/diff`),
+    /** Diff de l'onglet par rapport à sa base ; `local` : avec ce qui n'est pas commité (et la liste de ces fichiers). */
+    diff: (id: number, local = false) => request<{ stat: string; patch: string; localFiles: string[] }>('GET', `/api/runs/${id}/diff${local ? '?local=1' : ''}`),
     jobs: (id: number) => request<JobInfo[]>('GET', `/api/runs/${id}/jobs`),
     projects: (id: number) => request<ProjectsInfo>('GET', `/api/runs/${id}/projects`),
     command: (id: number, name: string, project?: string) => request<JobInfo>('POST', `/api/runs/${id}/command`, { name, ...(project ? { project } : {}) }),
@@ -234,6 +235,8 @@ export const api = {
     updateGuide: (repoId: number, all: boolean, opId?: string) => request<Run>('POST', `/api/repos/${repoId}/guide/update`, { all, opId }),
     /** Commentaires envoyés au chat d'un onglet, avec la réponse de l'agent à chacun. */
     runComments: (runId: number) => request<StyleFeedback[]>('GET', `/api/runs/${runId}/comments`),
+    replyToComment: (id: number, body: string) => request<StyleFeedback>('POST', `/api/comments/${id}/replies`, { body }),
+    resolveComment: (id: number, resolved: boolean) => request<StyleFeedback>('PATCH', `/api/comments/${id}`, { resolved }),
     /** Donne un worktree à un onglet de PR ouvert sans ; la conversation continue dedans. */
     createPrWorktree: (runId: number, opId?: string) => request<Run>('POST', `/api/runs/${runId}/pr-worktree`, { opId }),
     skills: (repoId: number) => request<SkillInfo[]>('GET', `/api/repos/${repoId}/skills`),

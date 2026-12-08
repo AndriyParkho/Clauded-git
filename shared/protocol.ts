@@ -107,6 +107,8 @@ export interface Run {
     /** Issue parente de son issue (regroupement dans le rail), notée à la lecture de l'issue. */
     parentIssue: number | null;
     parentTitle: string | null;
+    /** Auto-approbation propre à l'onglet ; `null` : suit le réglage global. */
+    autoApprove: boolean | null;
     createdAt: string;
     updatedAt: string;
 }
@@ -255,20 +257,51 @@ export interface SlashCommandInfo {
     argumentHint: string;
 }
 
-/** Question posée par Claude (AskUserQuestion) ou plan à valider (ExitPlanMode). */
+/**
+ * Mode de permission d'un onglet qui n'en a pas choisi : « accepter les modifications », natif à
+ * Claude Code (les éditions dans le dossier de travail passent sans demande ; le reste passe par
+ * les règles, le bac à sable, puis les approbations de l'app).
+ */
+export const DEFAULT_PERMISSION_MODE: PermissionMode = 'acceptEdits';
+
+/**
+ * Question posée par Claude (AskUserQuestion), plan à valider (ExitPlanMode) ou demande de
+ * permission d'un outil (Bash, Edit, MCP…), reconnaissable à `permission`.
+ */
 export interface AskRequest {
     id: string;
     runId: number;
     tool: string;
     input: Record<string, unknown>;
     createdAt: string;
+    /** Demande de permission : ce que le SDK en dit (phrase, raison, chemin bloqué). */
+    permission?: PermissionInfo;
+    /** Approuvée toute seule à cette date (ISO) si personne ne répond avant ; absente : attend l'utilisateur. */
+    autoAt?: string;
 }
 
-export interface PermissionEvent {
-    runId: number;
-    tool: string;
-    input: Record<string, unknown>;
-    at: string;
+export interface PermissionInfo {
+    /** Phrase complète (« Claude wants to read foo.txt »), quand le SDK la fournit. */
+    title?: string;
+    /** Nom court de l'action (« Read file »). */
+    displayName?: string;
+    description?: string;
+    /** Pourquoi la demande est faite (règle, chemin hors du dossier…). */
+    reason?: string;
+    blockedPath?: string;
+    /** Le SDK propose une règle « toujours autoriser » pour la session. */
+    canRemember: boolean;
+    /** Dossier où l'outil s'exécute (worktree de l'onglet). */
+    cwd: string;
+    /** Derniers mots de Claude avant la demande : pourquoi il la fait. */
+    context?: string;
+}
+
+/** Auto-approbation des demandes de permission, avec un délai tiré au hasard entre deux bornes. */
+export interface ApprovalSettings {
+    auto: boolean;
+    minSeconds: number;
+    maxSeconds: number;
 }
 
 export interface ModelChoice {
@@ -529,11 +562,21 @@ export interface StyleFeedback {
     createdAt: string;
     /** Pris en compte par une mise à jour du guide ; null : en attente. */
     usedAt: string | null;
-    /** Où en est l'agent (commentaire envoyé au chat) ; `sent` : pas encore de réponse. */
+    /** Où en est l'agent d'après sa dernière réponse ; `sent` : pas encore de réponse. */
     status: FeedbackStatus;
-    /** Réponse de l'agent : ce qu'il a fait, sa réponse à une question, ou pourquoi il n'a rien fait. */
-    answer: string | null;
-    answeredAt: string | null;
+    /** Fil résolu (replié dans le diff) ; une nouvelle réponse de ma part le rouvre. */
+    resolvedAt: string | null;
+    /** Réponses, dans l'ordre : celles de l'agent (ce qu'il a fait, sa réponse, pourquoi il n'a rien fait) et les miennes. */
+    replies: CommentReply[];
+}
+
+export interface CommentReply {
+    id: number;
+    author: 'me' | 'agent';
+    body: string;
+    /** Où en est l'agent, pour ses réponses. */
+    status: FeedbackStatus | null;
+    createdAt: string;
 }
 
 /** `done` : fait ; `partial` : en partie ; `answered` : question ou remarque sans changement attendu ; `declined` : pas fait, avec la raison. */
@@ -644,7 +687,10 @@ export interface ImageAttachment {
 export type ClientMessage =
     | { type: 'prompt'; runId: number; text: string; images?: ImageAttachment[] }
     | { type: 'interrupt'; runId: number }
-    | { type: 'answer'; runId: number; requestId: string; allow: boolean; updatedInput?: Record<string, unknown>; message?: string }
+    | { type: 'answer'; runId: number; requestId: string; allow: boolean; updatedInput?: Record<string, unknown>; message?: string; remember?: boolean }
+    | { type: 'holdAsk'; runId: number; requestId: string }
+    | { type: 'setApproval'; settings: ApprovalSettings; runId?: never }
+    | { type: 'setRunApproval'; runId: number; auto: boolean | null }
     | { type: 'replay'; runId: number }
     | { type: 'setPermissionMode'; runId: number; mode: PermissionMode }
     | { type: 'setModel'; runId: number; model: string }
@@ -945,7 +991,8 @@ export interface ArtifactFile {
 }
 
 export type ServerMessage =
-    | { type: 'hello'; runs: Run[]; repos: Repo[]; account?: AccountUsage }
+    | { type: 'hello'; runs: Run[]; repos: Repo[]; account?: AccountUsage; asks: AskRequest[]; approval: ApprovalSettings }
+    | { type: 'approval'; settings: ApprovalSettings }
     | { type: 'spec'; spec: SpecFile }
     | { type: 'specPlan'; plan: SpecPlan }
     | { type: 'batch'; items: BatchItem[] }
@@ -959,7 +1006,6 @@ export type ServerMessage =
     | { type: 'mcp'; status: McpStatus }
     | { type: 'ask'; ask: AskRequest }
     | { type: 'askResolved'; runId: number; requestId: string }
-    | { type: 'permission'; event: PermissionEvent }
     | { type: 'commands'; runId: number; commands: SlashCommandInfo[] }
     | { type: 'models'; runId: number; models: ModelChoice[] }
     | { type: 'usage'; usage: UsageInfo }

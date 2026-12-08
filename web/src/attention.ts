@@ -3,7 +3,8 @@ import { create } from 'zustand';
 import { onRunTransition, useStore } from './store';
 import { paneRun, showRun, useUi } from './ui';
 import { repoName } from './components/Tabs';
-import type { Run } from '../../shared/protocol';
+import { askCommand, askLabel, pendingPermissions } from './approvals';
+import type { AskRequest, Run } from '../../shared/protocol';
 
 /**
  * Attention portée aux onglets qui attendent : quand un onglet hors de vue (ou la fenêtre sans le
@@ -93,6 +94,109 @@ async function notifySystem(run: Run, text: string): Promise<void> {
     shown.set(run.id, notification);
 }
 
+// ---------------------------------------------------------------------------------------------
+// Demandes de permission : notification avec « Approve » / « Deny »
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * Les boutons d'une notification passent par un service worker (Chrome, Edge). Electron ne les
+ * affiche pas : il garde la notification simple, comme Safari et Firefox, qui ignorent les boutons.
+ * Un clic ramène alors sur la fenêtre, où ↵ approuve.
+ */
+const swSupported = typeof navigator !== 'undefined' && 'serviceWorker' in navigator && !navigator.userAgent.includes('Electron');
+let worker: Promise<ServiceWorkerRegistration | undefined> | undefined;
+
+function registration(): Promise<ServiceWorkerRegistration | undefined> {
+    if (!swSupported) return Promise.resolve(undefined);
+    worker ??= navigator.serviceWorker.register('/sw.js').then(
+        () => navigator.serviceWorker.ready,
+        () => undefined,
+    );
+    return worker;
+}
+
+/** Demandes déjà signalées, pour ne notifier qu'une fois chacune. */
+const notifiedAsks = new Set<string>();
+/** Notifications simples (sans service worker), par demande. */
+const askNotifications = new Map<string, Notification>();
+
+const askTag = (askId: string): string => `clauded-ask-${askId}`;
+
+async function notifyAsk(ask: AskRequest): Promise<void> {
+    if (!useNotificationPrefs.getState().system || !supported || Notification.permission !== 'granted') return;
+    const { runs, repos } = useStore.getState();
+    const run = runs.find((r) => r.id === ask.runId);
+    const where = run ? `${run.title || `Tab #${run.id}`} · ${repoName(run, repos)}` : `Tab #${ask.runId}`;
+    const command = askCommand(ask);
+    const title = `Approve ${askLabel(ask)}?`;
+    const clip = (text: string, max: number): string => (text.length > max ? `${text.slice(0, max)}…` : text);
+    // Ligne de la commande, d'où elle vient, puis ce que Claude disait (le système coupe au-delà de quelques lignes).
+    const words = ask.permission?.context?.replace(/\s+/g, ' ').trim();
+    const body = [clip(command, 180), where, words && `“${clip(words, 140)}”`].filter(Boolean).join('\n');
+    const sw = await registration();
+    if (sw) {
+        // `actions` et `requireInteraction` manquent aux types du DOM de TypeScript selon la version.
+        const options: NotificationOptions & { actions: Array<{ action: string; title: string }>; requireInteraction: boolean } = {
+            body,
+            tag: askTag(ask.id),
+            requireInteraction: true,
+            actions: [
+                { action: 'approve', title: 'Approve' },
+                { action: 'deny', title: 'Deny' },
+            ],
+            data: { runId: ask.runId, askId: ask.id },
+        };
+        await sw.showNotification(title, options);
+        return;
+    }
+    const notification = new Notification(title, { body, tag: askTag(ask.id) });
+    notification.onclick = () => {
+        window.focus();
+        showRun(ask.runId);
+        notification.close();
+    };
+    askNotifications.set(ask.id, notification);
+}
+
+/** Ferme les notifications des demandes réglées (ou toutes, quand on revient sur la fenêtre). */
+async function closeAskNotifications(keep: Set<string>): Promise<void> {
+    for (const [id, notification] of askNotifications) {
+        if (keep.has(id)) continue;
+        notification.close();
+        askNotifications.delete(id);
+    }
+    const sw = swSupported && worker ? await registration() : undefined;
+    if (!sw) return;
+    for (const notification of await sw.getNotifications()) {
+        const askId = (notification.data as { askId?: string } | null)?.askId;
+        if (askId && !keep.has(askId)) notification.close();
+    }
+}
+
+/** Suit les demandes de permission : notifie celles qui attendent l'utilisateur hors de la fenêtre. */
+function watchAsks(): () => void {
+    let previous: AskRequest[] = [];
+    return useStore.subscribe((state) => {
+        const asks = pendingPermissions(state.views);
+        if (asks === previous) return;
+        previous = asks;
+        const pending = new Set(asks.map((a) => a.id));
+        for (const id of notifiedAsks) if (!pending.has(id)) notifiedAsks.delete(id);
+        void closeAskNotifications(pending);
+        const focused = document.visibilityState === 'visible' && document.hasFocus();
+        for (const ask of asks) {
+            if (ask.autoAt || notifiedAsks.has(ask.id)) continue;
+            notifiedAsks.add(ask.id);
+            if (!focused) void notifyAsk(ask);
+        }
+    });
+}
+
+/** Onglet qui attend une demande de permission : la notification de la demande suffit. */
+function waitsForPermission(runId: number): boolean {
+    return useStore.getState().views[runId]?.asks.some((a) => a.permission && !a.autoAt) ?? false;
+}
+
 /** L'onglet est-il sous les yeux : fenêtre au premier plan et onglet affiché dans un volet. */
 function inView(runId: number): { focused: boolean; visible: boolean } {
     const focused = document.visibilityState === 'visible' && document.hasFocus();
@@ -114,6 +218,11 @@ function onTransition(run: Run, previous: Run): void {
     else if (previous.state === 'running' && run.state === 'idle') text = 'finished its turn';
     else if (previous.state === 'running' && run.state === 'error') text = 'stopped on an error';
     if (!text) return;
+    // La barre du haut (fenêtre au premier plan) ou la notification « Approve » (sinon) s'en charge.
+    if (run.state === 'waiting' && waitsForPermission(run.id)) {
+        offerPermission();
+        return;
+    }
 
     const { focused, visible } = inView(run.id);
     if (focused && visible) return;
@@ -153,6 +262,19 @@ function waitingCount(runs: Run[]): number {
 /** Branche le suivi des onglets qui attendent et le titre du document. À appeler une fois (App). */
 export function useAttention(): void {
     useEffect(() => onRunTransition(onTransition), []);
+    useEffect(watchAsks, []);
+
+    // Clic sur une notification de demande : le service worker ramène la fenêtre et désigne l'onglet.
+    useEffect(() => {
+        if (!swSupported) return;
+        void registration();
+        const onMessage = (event: MessageEvent): void => {
+            const data = event.data as { type?: string; runId?: number } | null;
+            if (data?.type === 'open' && typeof data.runId === 'number') showRun(data.runId);
+        };
+        navigator.serviceWorker.addEventListener('message', onMessage);
+        return () => navigator.serviceWorker.removeEventListener('message', onMessage);
+    }, []);
 
     const waiting = useStore((s) => waitingCount(s.runs));
     useEffect(() => {
@@ -163,6 +285,8 @@ export function useAttention(): void {
     useEffect(() => {
         const onFocus = (): void => {
             for (const runId of [...shown.keys()]) if (inView(runId).visible) closeSystem(runId);
+            // Les demandes sont dans la barre du haut : leurs notifications ne servent plus.
+            void closeAskNotifications(new Set());
         };
         window.addEventListener('focus', onFocus);
         return () => window.removeEventListener('focus', onFocus);

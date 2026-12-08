@@ -5,6 +5,7 @@ import { useStore } from '../store';
 import { BrunoButton } from './BrunoButton';
 import { CleanupButton } from './CleanupDialog';
 import { EnglishCoachSetting } from './chat/EnglishCoach';
+import { ApprovalSettings } from './ApprovalSettings';
 import { GuideButton } from './GuideDialog';
 
 export function ReposPage(): ReactElement {
@@ -75,6 +76,8 @@ export function ReposPage(): ReactElement {
             <h2>Settings</h2>
             <h3>Writing</h3>
             <EnglishCoachSetting />
+            <h3>Approvals</h3>
+            <ApprovalSettings />
             <h3>Repositories</h3>
             <div className="form-row">
                 <input value={path} onChange={(e) => setPath(e.target.value)} placeholder="Path to a git repository, e.g. ~/dev/my-project" onKeyDown={(e) => e.key === 'Enter' && void add()} />

@@ -12,6 +12,7 @@ import { RunContent } from './components/RunContent';
 import { SpecsPage } from './components/spec/SpecsPage';
 import { Workspace } from './components/Workspace';
 import { Toasts } from './components/Toasts';
+import { ApprovalBar } from './components/ApprovalBar';
 import { useAttention } from './attention';
 import { activeRun, useStore } from './store';
 import { send } from './ws';
@@ -47,6 +48,7 @@ export function App(): ReactElement {
             <ShortcutsDialog />
             <NewIntentDialog />
             {!connected && <div className="banner">Server unreachable, reconnecting…</div>}
+            <ApprovalBar />
             <Toasts />
         </div>
     );

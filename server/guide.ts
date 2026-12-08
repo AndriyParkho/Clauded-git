@@ -51,7 +51,9 @@ function feedbackBlock(f: StyleFeedback): string {
     const who = f.source === 'me' ? 'mine' : 'claude, kept by me';
     const context = f.origin === 'fix' ? 'sent to the agent to fix' : `published on PR #${f.prNumber ?? '?'}`;
     const tags = [who, context, ...(f.label ? [LABEL_TEXT[f.label]] : [])].join(' · ');
-    const answer = f.origin === 'fix' ? (f.answer ? [`Agent's answer (${f.status}): ${f.answer.trim()}`] : ['Agent\'s answer: none recorded']) : [];
+    // Le fil : réponses de l'agent (avec où il en était) et les miennes.
+    const thread = f.replies.map((r) => (r.author === 'agent' ? `Agent${r.status ? ` (${r.status})` : ''}: ${r.body.trim()}` : `Me: ${r.body.trim()}`));
+    const answer = f.origin === 'fix' && thread.length === 0 ? ["Agent's answer: none recorded"] : thread;
     return [`### [${tags}] \`${f.path}\` ${f.side === 'LEFT' ? 'old ' : ''}${rangeOf(f)}`, ...(f.code ? ['```diff', f.code, '```'] : []), `Comment: ${f.body.trim()}`, ...answer].join('\n');
 }
 
@@ -59,7 +61,7 @@ export function guidePrompt(repo: Repo, base: string, feedback: StyleFeedback[])
     return [
         `Improve the instructions and documentation of ${repoSlug(repo)} from my review comments below.`,
         '',
-        "These are comments I made while reviewing code in this repository: mostly code written by Claude agents (sent back to the agent to fix, with the agent's answer), sometimes comments I published on pull requests. The goal is that agents (and people) working here stop needing them: turn my one-off remarks into durable, general instructions, placed where they will actually be read.",
+        "These are comments I made while reviewing code in this repository: mostly code written by Claude agents (sent back to the agent to fix, with the discussion that followed: the agent's replies and mine), sometimes comments I published on pull requests. The goal is that agents (and people) working here stop needing them: turn my one-off remarks into durable, general instructions, placed where they will actually be read.",
         '',
         `You are in a worktree on a new branch, created from \`origin/${base}\` for this purpose. Edit only documentation and instruction files. Do not commit: I will read the diff and commit myself.`,
         '',

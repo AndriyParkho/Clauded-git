@@ -127,7 +127,7 @@ export function ChatView({ run, views, actions, panel, subtitle, wide, fullscree
                         }}
                         onStop={() => send({ type: 'interrupt', runId: run.id })}
                     />
-                    <StatusBar run={run} models={view?.models ?? []} permissions={view?.permissions.length ?? 0} usage={view?.usage} />
+                    <StatusBar run={run} models={view?.models ?? []} usage={view?.usage} />
                 </div>
                 {panel && (
                     <aside ref={aside} className={`panel ${wide ? 'wide' : ''} ${fullscreen ? 'fullscreen' : ''}`} style={panelWidth === undefined ? undefined : { width: panelWidth }}>

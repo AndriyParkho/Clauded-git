@@ -6,7 +6,7 @@ import { COMPACT_SOON, ContextGauge } from './ContextGauge';
 import { send } from '../../ws';
 import { api } from '../../api';
 import { useStore } from '../../store';
-import type { PermissionMode } from '@anthropic-ai/claude-agent-sdk';
+import { applyChoice, currentChoice, PERMISSION_CHOICES, type PermissionChoice } from '../../permissionChoices';
 import type { EffortLevel, ModelChoice, Run, UsageInfo } from '../../../../shared/protocol';
 
 const FALLBACK_MODELS: ModelChoice[] = [
@@ -24,13 +24,6 @@ const DEFAULT_EFFORT: EffortLevel = 'medium';
 export function effortChoices(model: ModelChoice | undefined): EffortLevel[] {
     return model?.efforts?.length ? model.efforts : (Object.keys(EFFORTS) as EffortLevel[]);
 }
-
-const MODES: Array<{ value: PermissionMode; label: string }> = [
-    { value: 'default', label: 'normal (everything accepted by the app)' },
-    { value: 'acceptEdits', label: 'accept edits' },
-    { value: 'plan', label: 'plan mode' },
-    { value: 'bypassPermissions', label: 'bypass' },
-];
 
 /**
  * Copie la commande qui reprend cette session dans un terminal (`claude --resume`), pour continuer
@@ -58,11 +51,10 @@ function CopyResume({ command }: { command: string }): ReactElement {
 interface Props {
     run: Run;
     models: ModelChoice[];
-    permissions: number;
     usage: UsageInfo | undefined;
 }
 
-export function StatusBar({ run, models, permissions, usage }: Props): ReactElement {
+export function StatusBar({ run, models, usage }: Props): ReactElement {
     const choices = models.length > 0 ? models : FALLBACK_MODELS;
     const list = run.model && !choices.some((m) => m.value === run.model) ? [{ value: run.model, displayName: run.model, description: '' }, ...choices] : choices;
     const resumeCommand = run.sessionId ? `cd ${run.cwd} && claude --resume ${run.sessionId}` : '';
@@ -114,16 +106,7 @@ export function StatusBar({ run, models, permissions, usage }: Props): ReactElem
                     ))}
                 </select>
             )}
-            <select value={run.permissionMode ?? 'default'} onChange={(e) => send({ type: 'setPermissionMode', runId: run.id, mode: e.target.value as PermissionMode })} title="Permission mode">
-                {MODES.map((mode) => (
-                    <option key={mode.value} value={mode.value}>
-                        {mode.label}
-                    </option>
-                ))}
-            </select>
-            <span className="muted status-perms" title="Commands and tools automatically accepted in this session">
-                {permissions} permissions
-            </span>
+            <PermissionSelect run={run} />
             <span className="spacer" />
             <ContextGauge usage={usage} idle={idle} onCompact={compact} onClear={() => void clear()} />
             {context && context.tokens >= COMPACT_SOON && idle && (
@@ -152,5 +135,21 @@ export function StatusBar({ run, models, permissions, usage }: Props): ReactElem
                 {resumeCommand && <CopyResume command={resumeCommand} />}
             </Menu>
         </div>
+    );
+}
+
+/** Qui décide des demandes de permission dans cet onglet : mode du SDK et auto-approbation réunis. */
+function PermissionSelect({ run }: { run: Run }): ReactElement {
+    const globalAuto = useStore((s) => s.approval?.auto ?? false);
+    const value = currentChoice(run, globalAuto);
+    const choice = PERMISSION_CHOICES.find((c) => c.value === value);
+    return (
+        <select value={value} onChange={(e) => applyChoice(run, e.target.value as PermissionChoice)} title={`Permissions: ${choice?.detail ?? ''}`} aria-label="Permissions in this tab">
+            {PERMISSION_CHOICES.map((c) => (
+                <option key={c.value} value={c.value} title={c.detail}>
+                    {c.label}
+                </option>
+            ))}
+        </select>
     );
 }

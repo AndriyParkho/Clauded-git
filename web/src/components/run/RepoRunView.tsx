@@ -503,7 +503,7 @@ export function RepoRunView({ run }: { run: Run }): ReactElement {
 
     const content =
         panel === 'review' && repo && run.prNumber !== null ? (
-            <ReviewPanel repoId={repo.id} prNumber={run.prNumber} runId={run.id} source={{ kind: 'pr' }} />
+            <ReviewPanel repoId={repo.id} prNumber={run.prNumber} runId={run.id} source={{ kind: 'pr' }} {...(run.worktree !== null ? { worktree: { refresh: run.state } } : {})} />
         ) : panel === 'diff' && repo ? (
             <ReviewPanel repoId={repo.id} prNumber={prNumber} runId={run.id} source={{ kind: 'local', base, refresh: run.state }} />
         ) : panel === 'issue' && repo && shownIssue !== null ? (

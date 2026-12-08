@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { basename, resolve } from 'node:path';
 import { cancelItem, forceStart, startBatch, type BatchRequest } from './batch.js';
-import { archiveRun, deleteDraft, deleteDrafts, deleteFeedback, listRunFeedback, deleteRepo, moveDrafts, getRepo, getRun, insertDraft, insertRun, listBatchItems, listRepos, listRuns, listSpecRuns, saveReviewRow, updateDraft, updateRepo, updateRun } from './db.js';
+import { addReply, archiveRun, deleteDraft, deleteDrafts, deleteFeedback, getFeedback, listRunFeedback, resolveFeedback, deleteRepo, moveDrafts, getRepo, getRun, insertDraft, insertRun, listBatchItems, listRepos, listRuns, listSpecRuns, saveReviewRow, updateDraft, updateRepo, updateRun } from './db.js';
 import { ARTIFACT_CSP, listArtifacts, readArtifact } from './artifacts.js';
 import { runLinks } from './links.js';
 import { brunoState, switchBruno } from './bruno.js';
@@ -380,6 +380,12 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
 
     app.get('/api/runs', async () => listRuns());
 
+    // Réponse à une demande de permission depuis une notification système (service worker, sans WebSocket).
+    app.post<{ Params: { id: string; askId: string }; Body: { allow?: boolean } }>('/api/runs/:id/asks/:askId', async (request, reply) => {
+        if (sessions.answer(Number(request.params.id), request.params.askId, { allow: request.body?.allow === true })) return { ok: true };
+        return reply.code(409).send({ error: 'This request has already been answered.' });
+    });
+
     // English coach: the message typed in the composer is checked (and fixed or translated) before it is sent.
     app.post<{ Params: { id: string }; Body: { text?: string } }>('/api/runs/:id/english', async (request, reply) => {
         const run = getRun(Number(request.params.id));
@@ -547,11 +553,12 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
         return run && repo && runWorktreeInfo(repo, run);
     });
 
-    app.get<{ Params: { id: string } }>('/api/runs/:id/diff', async (request, reply) => {
+    /** Diff de l'onglet par rapport à sa base ; `local=1` : avec ce qui n'est pas commité. */
+    app.get<{ Params: { id: string }; Querystring: { local?: string } }>('/api/runs/:id/diff', async (request, reply) => {
         const { run, repo } = runAndRepo(request.params.id, reply);
         if (!run || !repo) return;
         const base = run.baseBranch ?? (await loadProfile(repo)).baseBranch;
-        return diffAgainstBase(run.cwd, base);
+        return diffAgainstBase(run.cwd, base, { local: request.query.local === '1' });
     });
 
     app.get<{ Params: { id: string } }>('/api/runs/:id/jobs', async (request) => jobs.listForRun(Number(request.params.id)));
@@ -761,6 +768,24 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
 
     /** Commentaires envoyés au chat d'un onglet, avec la réponse de l'agent à chacun. */
     app.get<{ Params: { id: string } }>('/api/runs/:id/comments', async (request) => listRunFeedback(Number(request.params.id)));
+
+    /** Ma réponse dans le fil d'un commentaire (l'UI l'envoie aussi au chat de l'onglet). */
+    app.post<{ Params: { id: string }; Body: { body?: string } }>('/api/comments/:id/replies', async (request, reply) => {
+        const id = Number(request.params.id);
+        const body = request.body?.body?.trim();
+        if (!body) return reply.code(400).send({ error: 'empty reply' });
+        if (!getFeedback(id)) return reply.code(404).send({ error: 'comment not found' });
+        addReply(id, 'me', body);
+        return getFeedback(id);
+    });
+
+    /** Résout (replie) ou rouvre le fil d'un commentaire. */
+    app.patch<{ Params: { id: string }; Body: { resolved?: boolean } }>('/api/comments/:id', async (request, reply) => {
+        const id = Number(request.params.id);
+        if (!getFeedback(id)) return reply.code(404).send({ error: 'comment not found' });
+        resolveFeedback(id, request.body?.resolved === true);
+        return getFeedback(id);
+    });
 
     app.post<{ Params: { id: string }; Body: { runId?: number; prNumber?: number | null; items?: NewStyleFeedback[] } }>('/api/repos/:id/guide/feedback', async (request, reply) => {
         const repo = repoOr404(request.params.id, reply);

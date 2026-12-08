@@ -1,8 +1,8 @@
 import type { ReactElement } from 'react';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { PermissionMode } from '@anthropic-ai/claude-agent-sdk';
 import { api, type Profile } from '../api';
 import { useStore, type Page, type Panel } from '../store';
+import { applyChoice, currentChoice, PERMISSION_CHOICES } from '../permissionChoices';
 import { send } from '../ws';
 import { MOD, openToRight, paneRun, showRun, useUi } from '../ui';
 import { Icon, type IconName } from './Icon';
@@ -71,12 +71,6 @@ const FALLBACK_MODELS: ModelChoice[] = [
     { value: 'claude-opus-5-5', displayName: 'Opus 5.5', description: '' },
     { value: 'claude-sonnet-5-5', displayName: 'Sonnet 5.5', description: '' },
     { value: 'claude-haiku-5-5', displayName: 'Haiku 5.5', description: '' },
-];
-const MODES: Array<{ value: PermissionMode; label: string }> = [
-    { value: 'default', label: 'normal (app accepts everything)' },
-    { value: 'acceptEdits', label: 'accept edits' },
-    { value: 'plan', label: 'plan mode' },
-    { value: 'bypassPermissions', label: 'bypass' },
 ];
 const APPS: Array<{ value: OpenApp; label: string; keywords: string }> = [
     { value: 'vscode', label: 'VS Code', keywords: 'vscode code editor' },
@@ -210,14 +204,14 @@ function runActions(run: Run, profile: Profile | undefined, models: ModelChoice[
             run: () => send({ type: 'setModel', runId: run.id, model: model.value }),
         }),
     );
-    const currentMode = run.permissionMode ?? 'default';
-    const modeItems = MODES.map((mode) =>
-        item(`mode-${mode.value}`, {
-            label: `Permission mode: ${mode.label}`,
-            ...(mode.value === currentMode ? { detail: 'current' } : {}),
+    const currentPermission = currentChoice(run, useStore.getState().approval?.auto ?? false);
+    const modeItems = PERMISSION_CHOICES.map((choice) =>
+        item(`mode-${choice.value}`, {
+            label: `Permissions: ${choice.label}`,
+            detail: choice.value === currentPermission ? 'current' : choice.detail,
             icon: 'settings',
-            keywords: `permissions switch change ${mode.value}`,
-            run: () => send({ type: 'setPermissionMode', runId: run.id, mode: mode.value }),
+            keywords: `permissions mode approve approval switch change ${choice.value}`,
+            run: () => applyChoice(run, choice.value),
         }),
     );
 

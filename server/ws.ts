@@ -43,7 +43,7 @@ export function wireSessionEvents(): void {
     homeEvents.on('github', (status) => broadcast({ type: 'homeGithub', status }));
     sessions.on('ask', (ask) => broadcast({ type: 'ask', ask }));
     sessions.on('askResolved', (runId, requestId) => broadcast({ type: 'askResolved', runId, requestId }));
-    sessions.on('permission', (event) => broadcast({ type: 'permission', event }));
+    sessions.on('approval', (settings) => broadcast({ type: 'approval', settings }));
     sessions.on('commands', (runId, commands) => broadcast({ type: 'commands', runId, commands }));
     sessions.on('models', (runId, models) => broadcast({ type: 'models', runId, models }));
     sessions.on('reset', (runId) => broadcast({ type: 'replay', runId, ...sessions.replay(runId), jobs: jobs.listForRun(runId) }));
@@ -66,7 +66,7 @@ export async function registerWebSocket(app: FastifyInstance): Promise<void> {
             if (socket.readyState === socket.OPEN) socket.send(JSON.stringify(message));
         };
         const account = sessions.accountUsage;
-        send({ type: 'hello', runs: listRuns(), repos: listRepos(), ...(account ? { account } : {}) });
+        send({ type: 'hello', runs: listRuns(), repos: listRepos(), ...(account ? { account } : {}), asks: sessions.pendingAsks(), approval: sessions.approvalSettings() });
         send({ type: 'batch', items: listBatchItems() });
         // Une page qui s'ouvre veut des chiffres frais (sans relire plus d'une fois par minute).
         void sessions.refreshAccount();
@@ -93,7 +93,16 @@ async function handle(message: ClientMessage, send: (message: ServerMessage) => 
             await sessions.interrupt(message.runId);
             break;
         case 'answer':
-            sessions.answer(message.runId, message.requestId, { allow: message.allow, updatedInput: message.updatedInput, message: message.message });
+            sessions.answer(message.runId, message.requestId, { allow: message.allow, updatedInput: message.updatedInput, message: message.message, remember: message.remember });
+            break;
+        case 'holdAsk':
+            sessions.hold(message.runId, message.requestId);
+            break;
+        case 'setApproval':
+            sessions.setApproval(message.settings);
+            break;
+        case 'setRunApproval':
+            sessions.setRunApproval(message.runId, message.auto);
             break;
         case 'replay': {
             if (!sessions.isLive(message.runId) && getRun(message.runId)) await sessions.open(message.runId);
