@@ -5,6 +5,7 @@ import { reviewKey, useStore, type Panel } from '../../store';
 import { useCached } from '../../cache';
 import { ChatView } from '../chat/ChatView';
 import { IssueBody } from '../issues/IssueBody';
+import { BatchDialog } from '../issues/BatchDialog';
 import { CommandsMenu, JobsPanel, LogsLabel } from '../jobs/Commands';
 import { GitMenu } from '../MergeIntegration';
 import { ViewSwitch, type ViewOption } from '../ViewSwitch';
@@ -18,7 +19,7 @@ import { Markdown } from '../Markdown';
 import { useBusy, withProgress } from '../Progress';
 import { send } from '../../ws';
 import { showRun } from '../../ui';
-import type { InvestigationReport, JobInfo, PullDetail, Run, SlashCommandInfo, WorktreeInfo } from '../../../../shared/protocol';
+import type { InvestigationReport, IssueDetailResponse, JobInfo, PullDetail, Run, SlashCommandInfo, WorktreeInfo } from '../../../../shared/protocol';
 import { isImplementation } from '../../../../shared/protocol';
 import { retryAction } from '../ErrorBox';
 
@@ -164,8 +165,12 @@ function ImplementHereActions({ run }: { run: Run }): ReactElement {
     const upsertRun = useStore((s) => s.upsertRun);
     const percent = useStore((s) => s.views[run.id]?.usage?.context?.percent);
     const [startingHere, setStarting] = useState(false);
+    const [batch, setBatch] = useState<number[] | null>(null);
     const starting = useBusy(`run:${run.id}`) || startingHere;
     const busy = run.state === 'running' || run.state === 'waiting' || run.state === 'starting';
+    // Même clé que le détail d'issue : la parente et ses sous-issues sont lues une fois pour les deux.
+    const issueKey = run.issueNumber !== null && run.repoId !== null ? `issue:${run.repoId}:${run.issueNumber}` : null;
+    const issueRead = useCached<IssueDetailResponse>(issueKey, () => api.issue(run.repoId ?? 0, run.issueNumber ?? 0), 30_000);
 
     if (run.issueNumber === null) {
         return (
@@ -175,6 +180,26 @@ function ImplementHereActions({ run }: { run: Run }): ReactElement {
         );
     }
     const number = run.issueNumber;
+    const loading = issueRead.data === undefined && issueRead.error === undefined;
+    // Parente avec des sous-issues ouvertes (du même dépôt) : chacune a son onglet, via le lancement en
+    // lot, plutôt qu'une seule branche pour tout le projet. La parente se ferme avec ses sous-issues.
+    const openSubs = (issueRead.data?.issue.subIssues ?? []).filter((s) => s.state === 'OPEN' && !s.otherRepo).map((s) => s.number);
+    const elsewhere = (issueRead.data?.issue.subIssues ?? []).filter((s) => s.state === 'OPEN' && s.otherRepo).length;
+    if (openSubs.length > 0 && run.repoId !== null) {
+        const repoId = run.repoId;
+        return (
+            <>
+                <button
+                    className="primary"
+                    onClick={() => setBatch(openSubs)}
+                    title={`#${number} is a parent issue: each open sub-issue gets its own tab, worktree and branch (batch launch: dependencies, order, stacked PRs). This chat stays as it is.${elsewhere ? ` ${elsewhere} sub-issue${elsewhere !== 1 ? 's' : ''} in other repositories are to be started by hand.` : ''}`}
+                >
+                    Implement sub-issues ({openSubs.length})
+                </button>
+                {batch && <BatchDialog repoId={repoId} numbers={batch} onAdd={(n) => setBatch([...batch, n])} onOpenParent={(_parent, subs) => setBatch(subs)} onClose={() => setBatch(null)} />}
+            </>
+        );
+    }
     const start = async (): Promise<void> => {
         const choice = confirmImplementHere(
             `Turn this chat into the implementation of #${number}? A branch and a worktree are prepared, then the conversation continues there with the implementation instructions${run.intent ? ' (no longer read-only)' : ''}.\n\nIf #${number} already has an implementation tab, it receives a summary of this chat instead, and this chat is deleted.`,
@@ -193,7 +218,7 @@ function ImplementHereActions({ run }: { run: Run }): ReactElement {
         }
     };
     return (
-        <button className="primary" disabled={starting || busy} onClick={() => void start()} title={busy ? 'Wait for Claude to finish its turn' : `Turns this chat into the implementation of #${number}, keeping the conversation`}>
+        <button className="primary" disabled={starting || busy || loading} onClick={() => void start()} title={busy ? 'Wait for Claude to finish its turn' : loading ? `Reading #${number} on GitHub…` : `Turns this chat into the implementation of #${number}, keeping the conversation`}>
             {starting ? 'Starting…' : `Implement #${number} here`}
         </button>
     );

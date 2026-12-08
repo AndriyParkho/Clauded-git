@@ -187,7 +187,7 @@ export function Composer({ runId, commands, running, draft, onDraftConsumed, has
                     onChange={(e) => setText(e.target.value)}
                     onKeyDown={onKeyDown}
                     onPaste={onPaste}
-                    placeholder="Message Claude… (Enter to send, Shift+Enter for a new line, / for commands, ⌘V to paste an image)"
+                    placeholder="Message Claude… (Enter to send, Shift+Enter for a new line, / for commands, ⌘V to paste an image, ⌥↵ or ⌥Space to approve a request)"
                     rows={2}
                 />
                 {running ? (

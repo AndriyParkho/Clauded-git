@@ -13,9 +13,56 @@ function editable(target: EventTarget | null): boolean {
     return !!el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable);
 }
 
+/** Le volet qui a le focus (le document entier s'il n'y en a pas). */
+function focusedPaneRoot(): ParentNode {
+    return document.querySelector(`[data-pane="${useUi.getState().focusedPane}"]`) ?? document;
+}
+
+function chatInput(): HTMLTextAreaElement | null {
+    return focusedPaneRoot().querySelector<HTMLTextAreaElement>('.composer-row textarea') ?? document.querySelector('.composer-row textarea');
+}
+
+/** Le fil du volet actif seulement : une autre page (issues…) garde ses flèches. */
+function chatScroller(): HTMLElement | null {
+    return focusedPaneRoot().querySelector<HTMLElement>('.messages');
+}
+
+/** Une fenêtre (palette, dialogue) est ouverte : elle garde ses touches. */
+const dialogOpen = (): boolean => document.querySelector('.modal-backdrop, [role="dialog"]') !== null;
+
+/**
+ * Défilement du fil du chat au clavier. Hors d'un champ : ↑/↓ (une ligne), Page ↑/↓, Espace et
+ * ⇧Espace (une page), Début/Fin. Dans la saisie du chat : Page ↑/↓ font défiler le fil (le
+ * curseur d'un petit champ n'en a pas besoin). `true` : la touche a servi.
+ */
+function scrollChat(e: KeyboardEvent): boolean {
+    const target = e.target as HTMLElement | null;
+    const inChatInput = target instanceof HTMLTextAreaElement && target.closest('.composer-row') !== null;
+    if (e.metaKey || e.ctrlKey || e.altKey || dialogOpen()) return false;
+    if (editable(e.target) && !inChatInput) return false;
+    // Les menus, listes d'options et poignées de redimensionnement gardent leurs touches ; un bouton ou
+    // un lien qui a le focus (un onglet du rail après un clic) garde seulement Espace, son clic.
+    if (target?.closest('[role="menu"], [role="menuitem"], [role="listbox"], [role="option"], [role="slider"], [role="separator"]')) return false;
+    if (e.key === ' ' && target?.closest('button, a, summary, [role="button"]')) return false;
+    const el = chatScroller();
+    if (!el) return false;
+    const page = Math.max(80, el.clientHeight * 0.85);
+    let top: number | undefined;
+    if (e.key === 'PageDown' || (!inChatInput && e.key === ' ' && !e.shiftKey)) top = page;
+    else if (e.key === 'PageUp' || (!inChatInput && e.key === ' ' && e.shiftKey)) top = -page;
+    else if (!inChatInput && e.key === 'ArrowDown') top = 80;
+    else if (!inChatInput && e.key === 'ArrowUp') top = -80;
+    else if (!inChatInput && e.key === 'Home') top = -el.scrollHeight;
+    else if (!inChatInput && e.key === 'End') top = el.scrollHeight;
+    if (top === undefined) return false;
+    el.scrollBy({ top, behavior: Math.abs(top) > 80 ? 'smooth' : 'auto' });
+    return true;
+}
+
 /**
  * Raccourcis globaux : ⌘K palette, ⌘B rail, ⌥1…⌥9 et ⌥↑/⌥↓ pour changer d’onglet, ⌥W pour le fermer, ⌥A pour le
- * prochain onglet qui attend, ? pour l'aide.
+ * prochain onglet qui attend, ⌥I pour écrire dans le chat (Échap pour en sortir), ? pour l'aide ; le fil
+ * du chat défile au clavier (voir `scrollChat`).
  * ⌥ + chiffre ou lettre est lu sur `code` : sur Mac, `key` donne le caractère spécial (¡, ™, æ…).
  */
 export function useShortcuts(): void {
@@ -31,6 +78,25 @@ export function useShortcuts(): void {
             if (mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'b') {
                 e.preventDefault();
                 ui.toggleRail();
+                return;
+            }
+            // ⌥I : écrire dans le chat du volet actif, depuis n'importe où.
+            if (e.altKey && !mod && !e.shiftKey && e.code === 'KeyI') {
+                const input = chatInput();
+                if (input && !dialogOpen()) {
+                    e.preventDefault();
+                    input.focus();
+                    input.setSelectionRange(input.value.length, input.value.length);
+                }
+                return;
+            }
+            // Échap dans la saisie du chat : en sortir, pour faire défiler le fil au clavier.
+            if (e.key === 'Escape' && !mod && e.target instanceof HTMLTextAreaElement && e.target.closest('.composer-row') && !dialogOpen()) {
+                e.target.blur();
+                return;
+            }
+            if (!e.defaultPrevented && scrollChat(e)) {
+                e.preventDefault();
                 return;
             }
             if (e.altKey && !mod) {
@@ -91,6 +157,11 @@ export function useShortcuts(): void {
 
 const KEYS: Array<{ keys: string[]; label: string }> = [
     { keys: [MOD, 'K'], label: 'Palette: tabs, pages, new chat, past sessions' },
+    { keys: [ALT, 'I'], label: 'Write in the chat of the current pane (Esc to leave the input)' },
+    { keys: ['↑', '↓'], label: 'Chat: scroll a little (outside the input)' },
+    { keys: ['PgUp', 'PgDn'], label: 'Chat: scroll a page, also from the input (fn ↑ / fn ↓ on a Mac)' },
+    { keys: ['Space', '⇧ Space'], label: 'Chat: scroll a page down / up (outside the input, when nothing waits for approval)' },
+    { keys: ['Home', 'End'], label: 'Chat: top / bottom of the conversation (fn ← / fn → on a Mac)' },
     { keys: [MOD, 'B'], label: 'Collapse / expand the rail' },
     { keys: [ALT, '1…9'], label: 'Go to the nth tab in the rail' },
     { keys: [ALT, '↑ / ↓'], label: 'Previous / next tab' },
@@ -102,7 +173,7 @@ const KEYS: Array<{ keys: string[]; label: string }> = [
     { keys: ['↵'], label: 'Issues and PRs: go to the main action (↵ again to run it)' },
     { keys: ['x'], label: 'Issues: select for a batch' },
     { keys: ['/'], label: 'Issues and PRs: search the list' },
-    { keys: [ALT, '↵'], label: 'Approve the permission request shown at the top, from anywhere (“Always allow in this tab” when offered)' },
+    { keys: [ALT, '↵ / Space'], label: 'Approve the permission request shown at the top, from anywhere (“Always allow in this tab” when offered)' },
     { keys: ['↵', 'Space'], label: 'Same, outside a text field (↵ also works in an empty one)' },
     { keys: ['C'], label: 'Copy the command of that request' },
     { keys: ['?'], label: 'Show this help' },

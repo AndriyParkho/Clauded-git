@@ -5,11 +5,11 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:pat
 import { DATA_DIR } from './config.js';
 import { getRepo, getRun, getSpecPlanRow, getSpecVersion, insertRun, insertSpecVersion, latestSpecVersion, listSpecRuns, listSpecVersions, saveSpecPlanRow } from './db.js';
 import { exec } from './exec.js';
-import { graphql, issueNodeIds, repoSlug } from './github.js';
+import { getIssue, graphql, issueNodeIds, repoSlug } from './github.js';
 import { Progress } from './progress.js';
 import { watchDirectory, type Closable } from './watch.js';
 import { sessions } from './sessions/manager.js';
-import type { Repo, Run, SpecFile, SpecIssue, SpecPlan } from '../shared/protocol.js';
+import type { IssueDetail, Repo, Run, SpecFile, SpecIssue, SpecPlan } from '../shared/protocol.js';
 
 const SPECS_DIR = join(DATA_DIR, 'specs');
 const DEFAULT_FILE = 'SPEC.html';
@@ -207,6 +207,24 @@ export function updatePlan(runId: number, patch: { repoId?: number | null; paren
         plan.issues = patch.issues.map((i) => ({ ...i, dependsOn: i.dependsOn.filter((d) => keys.has(d) && d !== i.key) }));
     }
     return savePlan(plan);
+}
+
+/**
+ * Rattache au découpage des issues qui existent déjà sur GitHub (créées à la main, ou par la session
+ * malgré la consigne) : la parente donnée et ses sous-issues du même dépôt, ou l'issue seule si elle
+ * n'en a pas. Elles sont marquées créées : « Implement all » les propose, rien n'est recréé.
+ */
+export async function linkExistingIssues(runId: number, number: number): Promise<SpecPlan> {
+    const plan = getPlan(runId);
+    if (plan.repoId === null) throw new Error('choose the repository of the issues first');
+    const repo = getRepo(plan.repoId);
+    if (!repo?.owner) throw new Error('repository has no GitHub remote');
+    const root = await getIssue(repo, number);
+    const subs = root.subIssues.filter((s) => !s.otherRepo);
+    const details = await Promise.all(subs.map((s) => getIssue(repo, s.number)));
+    const asSpecIssue = (issue: IssueDetail, key: string): SpecIssue => ({ key, title: issue.title, body: issue.body, dependsOn: [], include: true, number: issue.number, url: issue.url });
+    const linked = subs.length > 0 ? { parent: asSpecIssue(root, 'parent'), issues: details.map((d) => asSpecIssue(d, String(d.number))) } : { parent: null, issues: [asSpecIssue(root, String(root.number))] };
+    return savePlan({ ...plan, ...linked });
 }
 
 /** Consigne envoyée à la session pour qu'elle écrive le découpage dans le fichier de l'app. */

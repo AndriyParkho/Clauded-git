@@ -29,7 +29,7 @@ import { importReviewFile, publishReview, reviewState } from './review.js';
 import { sessions } from './sessions/manager.js';
 import { listSkills } from './skills.js';
 import { addFalsePositive, falsePositivesInfo, openFalsePositives, suggestFalsePositive } from './falsePositives.js';
-import { createPlanIssues, generatePlan, getPlan, importPlanFile, readSpec, specVersionContent, specWatcher, startSpec, updatePlan, type NewSpec } from './spec.js';
+import { createPlanIssues, generatePlan, getPlan, importPlanFile, linkExistingIssues, readSpec, specVersionContent, specWatcher, startSpec, updatePlan, type NewSpec } from './spec.js';
 import { broadcast } from './ws.js';
 import { memoryInfo, openMemoryFile } from './memory.js';
 import { implementationToPr, startImplementHere } from './transform.js';
@@ -359,6 +359,18 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
         try {
             await generatePlan(Number(request.params.id));
             return { ok: true };
+        } catch (error) {
+            return fail(reply, error);
+        }
+    });
+
+    app.post<{ Params: { id: string }; Body: { number?: number } }>('/api/runs/:id/spec/plan/link', async (request, reply) => {
+        try {
+            const number = Number(request.body?.number);
+            if (!Number.isInteger(number) || number <= 0) throw new Error('give an issue number');
+            const plan = await linkExistingIssues(Number(request.params.id), number);
+            broadcast({ type: 'specPlan', plan });
+            return plan;
         } catch (error) {
             return fail(reply, error);
         }

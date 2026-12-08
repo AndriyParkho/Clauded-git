@@ -110,6 +110,8 @@ export function SpecPlanPanel({ run }: { run: Run }): ReactElement {
     const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
     const [asking, setAsking] = useState(false);
     const [batch, setBatch] = useState<number[] | null>(null);
+    const [linkNumber, setLinkNumber] = useState('');
+    const [linking, setLinking] = useState(false);
     const creating = useBusy(`spec-issues:${run.id}`);
     const repos = allRepos.filter((r) => r.owner);
 
@@ -159,6 +161,22 @@ export function SpecPlanPanel({ run }: { run: Run }): ReactElement {
         }
     };
 
+    // Issues déjà créées hors de l'app (par la session, ou à la main) : la parente et ses sous-issues.
+    const link = async (): Promise<void> => {
+        const number = Number(linkNumber.replace(/^#/, '').trim());
+        if (!Number.isInteger(number) || number <= 0) return;
+        if (dirty.current && plan) await save(plan);
+        setLinking(true);
+        try {
+            setPlan(await api.linkSpecIssues(run.id, number));
+            setLinkNumber('');
+        } catch (error) {
+            notify(String(error), run.id);
+        } finally {
+            setLinking(false);
+        }
+    };
+
     const create = async (): Promise<void> => {
         if (!plan) return;
         if (dirty.current) await save(plan);
@@ -195,6 +213,19 @@ export function SpecPlanPanel({ run }: { run: Run }): ReactElement {
                     </select>
                 </label>
                 <span className="spacer" />
+                <form
+                    className="spec-plan-link"
+                    onSubmit={(e) => {
+                        e.preventDefault();
+                        void link();
+                    }}
+                    title="Issues already on GitHub: give the parent issue, its sub-issues come with it. They can then be implemented in a batch."
+                >
+                    <input className="mono" placeholder="existing issue #" value={linkNumber} onChange={(e) => setLinkNumber(e.target.value)} disabled={linking} />
+                    <button type="submit" disabled={linking || !linkNumber.trim() || plan.repoId === null}>
+                        {linking ? 'Linking…' : 'Link'}
+                    </button>
+                </form>
                 <button disabled={asking || run.state === 'running'} onClick={() => void ask()} title="Claude splits the spec and writes the result to a file that the app imports here">
                     {empty ? 'Ask Claude to split it into issues' : 'Ask for a new split'}
                 </button>
@@ -203,7 +234,7 @@ export function SpecPlanPanel({ run }: { run: Run }): ReactElement {
             {empty && (
                 <p className="muted pad">
                     When the spec is ready, ask for the split: Claude proposes a parent issue and its sub-issues with their dependencies and acceptance criteria, in <span className="mono">{plan.file}</span>. It shows up here as soon as
-                    it is written; you correct it before anything is created.
+                    it is written; you correct it before anything is created. Issues already on GitHub? Give the parent issue number in “existing issue #” to link it with its sub-issues.
                 </p>
             )}
             {!empty && plan.importedAt && <div className="muted small-link spec-plan-meta">Split imported on {new Date(plan.importedAt).toLocaleString('en-GB')}. Your corrections are saved as you go.</div>}

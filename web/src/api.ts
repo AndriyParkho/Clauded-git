@@ -273,5 +273,6 @@ export const api = {
     specPlan: (runId: number) => request<SpecPlan>('GET', `/api/runs/${runId}/spec/plan`),
     saveSpecPlan: (runId: number, patch: { repoId?: number | null; parent?: SpecIssue | null; issues?: SpecIssue[] }) => request<SpecPlan>('PUT', `/api/runs/${runId}/spec/plan`, patch),
     generateSpecPlan: (runId: number) => request<{ ok: true }>('POST', `/api/runs/${runId}/spec/plan/generate`),
+    linkSpecIssues: (runId: number, number: number) => request<SpecPlan>('POST', `/api/runs/${runId}/spec/plan/link`, { number }),
     createSpecIssues: (runId: number, opId?: string) => request<{ plan: SpecPlan; warnings: string[] }>('POST', `/api/runs/${runId}/spec/plan/create`, { opId }),
 };

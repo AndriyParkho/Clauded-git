@@ -61,7 +61,9 @@ fichier de spec rendu à chaque écriture (`SPEC.html` par défaut : une page HT
 artifact, affichée dans un iframe en bac à sable ; un fichier `.md` reste rendu en markdown), ses versions (gardées en base, 200
 par spec) et le découpage en issues. Le découpage est écrit par la session dans
 `~/.clauded-git/specs/run-<id>.issues.json` ; la création des issues (et de leurs liens sous-issue et
-« bloquée par ») est faite par l'app avec `gh`, comme la publication des reviews.
+« bloquée par ») est faite par l'app avec `gh`, comme la publication des reviews. Des issues déjà
+créées sur GitHub (à la main, ou par la session) se rattachent avec « existing issue # » : la
+parente et ses sous-issues. « Implement all » ouvre ensuite le lancement en lot.
 
 ## Pages (artifacts)
 

@@ -29,6 +29,9 @@ function bridge(scrollY: number): string {
   }, 0));
   addEventListener('keydown', (e) => {
     if (e.key === 'Escape') return post({ kind: 'escape' });
+    // Raccourcis de l'app (⌥…, ⌘K, ⌘B) : la page a le focus après un clic, l'app ne les verrait pas.
+    const appKey = (e.altKey && !e.metaKey && !e.ctrlKey && e.key !== 'Alt') || ((e.metaKey || e.ctrlKey) && !e.altKey && /^[kb]$/i.test(e.key));
+    if (appKey) { e.preventDefault(); return post({ kind: 'shortcut', key: e.key, code: e.code, altKey: e.altKey, metaKey: e.metaKey, ctrlKey: e.ctrlKey, shiftKey: e.shiftKey }); }
     const s = getSelection();
     if (s && !s.isCollapsed && e.key.length === 1 && !e.metaKey && !e.ctrlKey && !e.altKey) { e.preventDefault(); post({ kind: 'key', key: e.key }); }
   });
@@ -48,6 +51,7 @@ type BridgeMessage =
     | { tag: typeof TAG; kind: 'scroll'; y: number }
     | { tag: typeof TAG; kind: 'down' | 'escape' }
     | { tag: typeof TAG; kind: 'key'; key: string }
+    | { tag: typeof TAG; kind: 'shortcut'; key: string; code: string; altKey: boolean; metaKey: boolean; ctrlKey: boolean; shiftKey: boolean }
     | { tag: typeof TAG; kind: 'select'; text: string; rect: { top: number; bottom: number; left: number } };
 
 /**
@@ -80,6 +84,10 @@ export function HtmlSpec({ runId, source, content }: { runId: number; source: st
             else if (data.kind === 'key') {
                 setReply((r) => r + data.key);
                 field.current?.focus();
+            } else if (data.kind === 'shortcut') {
+                // Rejoué sur l'iframe : il remonte jusqu'aux écouteurs de `window` (raccourcis, approbation).
+                const { tag: _tag, kind: _kind, ...init } = data;
+                frame.current.dispatchEvent(new KeyboardEvent('keydown', { ...init, bubbles: true, cancelable: true }));
             } else if (data.kind === 'select') {
                 const box = frame.current.getBoundingClientRect();
                 setReply('');

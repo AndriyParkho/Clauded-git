@@ -12,7 +12,7 @@ import type { AskRequest } from '../../../shared/protocol';
 /** Délai pendant lequel ↵ / Espace sont ignorés quand une nouvelle demande passe en tête. */
 const ARM_MS = 450;
 
-const KEYS_HINT = '⌥↵ anywhere, ↵ or Space outside a text field, ↵ in an empty text field';
+const KEYS_HINT = '⌥↵ or ⌥Space anywhere, ↵ or Space outside a text field, ↵ in an empty text field';
 
 function editable(target: EventTarget | null): boolean {
     const el = target as HTMLElement | null;
@@ -64,13 +64,15 @@ export function ApprovalBar(): ReactElement | null {
         };
         // Écouté en capture, avant les champs de saisie (le chat envoie sur ↵, quelle que soit la touche
         // de modification) :
-        // - ⌥↵ approuve partout, même dans un champ qui contient du texte ;
+        // - ⌥↵ (ou ⌥Espace) approuve partout, même dans un champ qui contient du texte ;
         // - ↵ dans un champ texte vide (qui n'enverrait rien) approuve aussi : le focus est presque
         //   toujours dans une saisie (chat, note de l'accueil).
         const onFieldEnter = (e: KeyboardEvent): void => {
             const target = current.current;
             const el = e.target as HTMLElement | null;
-            if (!target || e.key !== 'Enter' || e.shiftKey || e.metaKey || e.ctrlKey || e.isComposing) return;
+            // ⌥Espace = ⌥↵ (sur Mac, ⌥Espace ne tape qu'une espace insécable).
+            const altSpace = e.altKey && e.code === 'Space';
+            if (!target || (e.key !== 'Enter' && !altSpace) || e.shiftKey || e.metaKey || e.ctrlKey || e.isComposing) return;
             if (document.querySelector('.modal-backdrop, [role="dialog"]')) return;
             if (!e.altKey) {
                 const field = el instanceof HTMLTextAreaElement || (el instanceof HTMLInputElement && ['text', 'search', ''].includes(el.type));
