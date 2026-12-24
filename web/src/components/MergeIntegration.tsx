@@ -60,6 +60,46 @@ export function useResolveMerge(): (job: JobInfo, chat?: boolean) => Promise<Job
     };
 }
 
+/**
+ * Bouton « Resolve conflicts » d'un merge en échec. Une fois la résolution lancée, il ne la relance
+ * plus tant qu'elle travaille (chat qui répond, agent qui tourne) : « Resolving… », puis « Resolved »
+ * quand le merge n'est plus en cours. Le serveur refuse de toute façon une seconde résolution.
+ */
+export function ResolveConflictsButton({ job, chat = false, label = 'Resolve conflicts', title, onStarted }: { job: JobInfo; chat?: boolean; label?: string; title: string; onStarted?: (started: JobInfo) => void }): ReactElement {
+    const resolve = useResolveMerge();
+    const [sending, setSending] = useState(false);
+    const resolution = job.resolution;
+    const chatRun = useStore((s) => (resolution?.state === 'chat' ? s.runs.find((r) => r.id === resolution.runId) : undefined));
+    const agent = useStore((s) => (resolution?.state === 'background' ? s.jobs[resolution.jobId] : undefined));
+    const chatBusy = chatRun !== undefined && ['running', 'starting', 'waiting'].includes(chatRun.state);
+    const agentBusy = agent?.status === 'running';
+
+    if (resolution?.state === 'resolved') {
+        return (
+            <span className="ok small-link" title="The merge is no longer in progress and the branch includes it">
+                ✓ Conflicts resolved
+            </span>
+        );
+    }
+    const busy = sending || chatBusy || agentBusy;
+    const busyLabel = chatBusy ? `Resolving in “${chatRun?.title ?? 'the chat'}”…` : agentBusy ? 'Resolving in the background…' : 'Sending…';
+    return (
+        <button
+            className="small"
+            disabled={busy}
+            title={busy ? 'Already being resolved: wait for it to finish' : title}
+            onClick={() => {
+                setSending(true);
+                void resolve(job, chat)
+                    .then((started) => started && onStarted?.(started))
+                    .finally(() => setSending(false));
+            }}
+        >
+            {busy ? busyLabel : label}
+        </button>
+    );
+}
+
 interface MergeButtonProps {
     label: string;
     /** Question posée avant de lancer. */
@@ -75,7 +115,6 @@ interface MergeButtonProps {
 /** Un bouton de merge qui affiche à côté l'état du job, sa sortie et, en cas d'échec, la résolution. */
 function MergeButton({ label, confirm, title, done, start, disabled }: MergeButtonProps): ReactElement {
     const notify = useStore((s) => s.notify);
-    const resolve = useResolveMerge();
     const [jobId, setJobId] = useState<string | undefined>();
     const [starting, setStarting] = useState(false);
     const [showOutput, setShowOutput] = useState(false);
@@ -95,11 +134,6 @@ function MergeButton({ label, confirm, title, done, start, disabled }: MergeButt
         if (job.status === 'ok') notify(resolution ? `✓ Conflicts resolved, ${done}` : `✓ ${done}`, { kind: 'success', action });
         else notify(resolution ? 'Conflicts not resolved: open them in a chat' : `Merge failed: ${job.name}`, { kind: 'error', action });
     }, [job, resolution, done, notify]);
-
-    const startResolution = async (failed: JobInfo, chat: boolean): Promise<void> => {
-        const started = await resolve(failed, chat);
-        if (started) setResolutionId(started.id);
-    };
 
     const run = async (): Promise<void> => {
         if (!window.confirm(confirm)) return;
@@ -132,15 +166,11 @@ function MergeButton({ label, confirm, title, done, start, disabled }: MergeButt
                     <button className={`link ${job.status === 'ok' ? 'ok' : 'error'}`} onClick={() => setShowOutput(true)} title="Show the output">
                         {job.status === 'ok' ? `✓ ${done}` : resolution ? '✗ conflicts not resolved' : '✗ merge failed'}
                     </button>
-                    {job.status === 'failed' && !resolution && (
-                        <button className="small" onClick={() => void startResolution(job, false)} title="An agent resolves the conflicts in the background, in the merge worktree, then pushes (in the tab's own chat if the merge ran in its worktree)">
-                            Resolve conflicts
-                        </button>
+                    {job.status === 'failed' && !resolution && merge && (
+                        <ResolveConflictsButton job={merge} onStarted={(started) => setResolutionId(started.id)} title="An agent resolves the conflicts in the background, in the merge worktree, then pushes (in the tab's own chat if the merge ran in its worktree)" />
                     )}
                     {job.status === 'failed' && resolution && (
-                        <button className="small" onClick={() => void startResolution(job, true)} title="Opens a chat in the merge worktree, which is still in the middle of the merge">
-                            Open in a chat
-                        </button>
+                        <ResolveConflictsButton job={resolution} chat label="Open in a chat" title="Opens a chat in the merge worktree, which is still in the middle of the merge" />
                     )}
                 </>
             )}

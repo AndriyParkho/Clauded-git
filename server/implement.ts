@@ -10,6 +10,7 @@ import { jobs, type JobStep } from './jobs.js';
 import { jobOutputForPrompt } from './joblog.js';
 import { mergeInProgress, resolveConflictsInBackground } from './conflicts.js';
 import { branchName, loadProfile, type Profile } from './profiles.js';
+import { markStarted } from './issueStatus.js';
 import { repoSessions } from './repos.js';
 import { sessions } from './sessions/manager.js';
 import { prWithoutWorktree } from './sessions/intent.js';
@@ -280,6 +281,7 @@ export const IMPLEMENT_STEPS = {
     install: 'Install started in the background',
     session: 'Starting the Claude session',
     prompt: 'Sending the implementation instructions',
+    status: 'Assigning the issue to me, status Doing',
 };
 
 export async function startImplement(repo: Repo, number: number, options: { planMode: boolean; opId?: string | undefined }): Promise<Run> {
@@ -381,10 +383,12 @@ export async function implementIssue(repo: Repo, number: number, options: Implem
         return getRun(existing.id) ?? existing;
     }
 
-    progress.plan([S.issue, S.fetch, S.add, S.session, ...(options.chatOnly ? [] : [S.prompt])]);
+    progress.plan([S.issue, S.fetch, S.add, S.session, ...(options.chatOnly ? [] : [S.prompt]), S.status]);
     progress.step(S.issue);
     const profile = await loadProfile(repo);
     const issue = await getIssue(repo, number);
+    // Assignation et Status Doing sur GitHub, en parallèle du worktree et de la session.
+    const started = markStarted(repo, issue, profile).catch((error: unknown) => [String(error)]);
     const dependencies = options.dependencies ?? [];
     const { branch, worktree, base, installing } = await checkoutIssue(repo, profile, issue, dependencies, progress);
 
@@ -404,10 +408,19 @@ export async function implementIssue(repo: Repo, number: number, options: Implem
 
     progress.step(S.session);
     await sessions.open(run.id);
-    if (options.chatOnly) return getRun(run.id) ?? run;
-    progress.step(S.prompt, options.planMode ? 'in plan mode' : undefined);
-    await sessions.prompt(run.id, implementPrompt(repo, issue, profile, branch, worktree, installing, dependencies, options.note));
+    if (!options.chatOnly) {
+        progress.step(S.prompt, options.planMode ? 'in plan mode' : undefined);
+        await sessions.prompt(run.id, implementPrompt(repo, issue, profile, branch, worktree, installing, dependencies, options.note));
+    }
+    await reportStarted(started, progress);
     return getRun(run.id) ?? run;
+}
+
+/** Fin de l'assignation et du Status Doing : leurs remarques s'affichent dans le loader. */
+export async function reportStarted(started: Promise<string[]>, progress: Progress): Promise<void> {
+    progress.step(IMPLEMENT_STEPS.status);
+    const notes = await started;
+    if (notes.length) progress.detail(notes.join(' · '));
 }
 
 /**
@@ -678,6 +691,23 @@ export async function startMergeResolution(job: JobInfo, options: { chat?: boole
     if (!repo) throw new Error('repository not found');
     const { source, from, into, path, detached } = merge;
     const conflicted = (await git(path, ['diff', '--name-only', '--diff-filter=U'])).stdout.trim();
+
+    // Une seule résolution à la fois : celle en cours (chat qui travaille, agent qui tourne) n'est pas relancée.
+    const current = job.resolution;
+    if (current?.state === 'resolved') throw new Error('these conflicts are already resolved');
+    if (current?.state === 'chat') {
+        const chat = getRun(current.runId);
+        if (chat && ['running', 'starting', 'waiting'].includes(chat.state)) throw new Error(`Claude is already resolving these conflicts in “${chat.title}”`);
+    }
+    if (current?.state === 'background' && jobs.get(current.jobId)?.status === 'running') throw new Error('an agent is already resolving these conflicts in the background');
+    // Plus de merge en cours dans le worktree : résolu entre-temps (ou merge échoué pour une autre raison).
+    if (!conflicted && !(await mergeInProgress(path))) {
+        if (current) {
+            jobs.annotate(job.id, { resolution: { state: 'resolved' } });
+            throw new Error('these conflicts are already resolved');
+        }
+        throw new Error('the merge failed without conflicts: see its output');
+    }
     const text = [
         `The merge of \`origin/${from}\` into \`${into}\` has conflicts. You are in \`${path}\`, ${detached ? `on a detached HEAD at \`origin/${into}\`` : `on \`${into}\``}, in the middle of this merge.`,
         '',
@@ -691,15 +721,22 @@ export async function startMergeResolution(job: JobInfo, options: { chat?: boole
     // Merge fait dans le worktree de l'onglet qui l'a lancé : son chat s'en occupe.
     const owner = job.runId > 0 ? getRun(job.runId) : undefined;
     if (owner && owner.state !== 'closed' && resolve(owner.cwd) === resolve(path)) {
+        jobs.annotate(job.id, { resolution: { state: 'chat', runId: owner.id } });
         await sessions.prompt(owner.id, text);
         return { run: getRun(owner.id) ?? owner };
     }
 
     if (!options.chat) {
-        if (!conflicted && !(await mergeInProgress(path))) throw new Error('the merge failed without conflicts: see its output');
         const profile = await loadProfile(repo);
         const resolution = resolveConflictsInBackground(job.runId, merge, profile.conflictModel, text, (fn) => holdMergeLock(merge.lock, fn));
-        // La résolution qui échoue peut repartir dans un chat, comme le merge.
+        jobs.annotate(job.id, { resolution: { state: 'background', jobId: resolution.id } });
+        // Agent qui réussit : le merge est résolu. Qui échoue : la résolution peut repartir dans un chat.
+        const onDone = (done: JobInfo): void => {
+            if (done.id !== resolution.id || done.status === 'running') return;
+            jobs.off('job', onDone);
+            if (done.status === 'ok') jobs.annotate(job.id, { resolution: { state: 'resolved' } });
+        };
+        jobs.on('job', onDone);
         merges.set(resolution.id, merge);
         return { job: resolution };
     }
@@ -707,6 +744,7 @@ export async function startMergeResolution(job: JobInfo, options: { chat?: boole
     const subject = source.issueNumber !== null ? `#${source.issueNumber}` : source.prNumber !== null ? `PR #${source.prNumber}` : source.branch;
     const title = from === source.branch ? `Conflicts → ${into} (${subject})` : `Conflicts ${from} → ${subject}`;
     const run = insertRun({ repoId: repo.id, type: 'merge', cwd: path, title, branch: into, issueNumber: source.issueNumber, prNumber: source.prNumber });
+    jobs.annotate(job.id, { resolution: { state: 'chat', runId: run.id } });
     await sessions.open(run.id);
     await sessions.prompt(run.id, text);
     return { run: getRun(run.id) ?? run };

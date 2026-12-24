@@ -22,6 +22,9 @@ const EFFORTS: EffortLevel[] = ['low', 'medium', 'high', 'xhigh', 'max'];
  * il passe avant le `effortLevel` des réglages Claude Code, souvent `high`.
  */
 export const DEFAULT_EFFORT: EffortLevel = EFFORTS.find((e) => e === process.env.CLAUDED_GIT_EFFORT) ?? 'medium';
+
+/** Modèle des onglets qui n'en ont pas choisi, à la place de celui des réglages Claude Code. */
+export const DEFAULT_MODEL = process.env.CLAUDED_GIT_MODEL || 'claude-opus-5-6';
 export const isEffort = (value: unknown): value is EffortLevel => EFFORTS.includes(value as EffortLevel);
 
 mkdirSync(DATA_DIR, { recursive: true });

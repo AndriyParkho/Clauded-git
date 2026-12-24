@@ -50,7 +50,10 @@ serveurs partageraient la même base et les mêmes surveillances.
 
 La page Issues classe les issues par statut du GitHub Project (champ « Status », dans l'ordre des
 colonnes du projet) ; il faut le scope `read:project` sur le token `gh` (`gh auth refresh -s
-read:project` sinon). Le détail d'une issue liste son historique : les onglets de l'app (fermer un
+read:project` sinon). Lancer une implémentation m'assigne l'issue et la passe au Status « Doing » (sa
+parente aussi, jamais en arrière) ; une spec découpée met sa parente à « Ready ». Les noms viennent du
+profil du dépôt (`doingStatuses`, `readyStatuses`), comparés sans emoji ni casse aux colonnes du projet.
+Il faut alors le scope `project` (`gh auth refresh -s project`) ; sans lui, une remarque dans le loader. Le détail d'une issue liste son historique : les onglets de l'app (fermer un
 onglet l'archive, « Reprendre » le rouvre) et les sessions Claude Code de sa branche, reconnues par
 le numéro d'issue dans le nom de branche (`feature/9307-…`) ou par le dossier `.worktrees/issue-<n>`.
 
@@ -59,7 +62,9 @@ le numéro d'issue dans le nom de branche (`feature/9307-…`) ou par le dossier
 L'onglet « Spec » ouvre un chat dans un dépôt (ou un dossier, créé au besoin) avec, à côté, le
 fichier de spec rendu à chaque écriture (`SPEC.html` par défaut : une page HTML autonome, comme un
 artifact, affichée dans un iframe en bac à sable ; un fichier `.md` reste rendu en markdown), ses versions (gardées en base, 200
-par spec) et le découpage en issues. Le découpage est écrit par la session dans
+par spec) et le découpage en issues. Le fichier est un document de travail rangé dans
+`~/.clauded-git/specs/run-<id>/`, hors du dépôt : une spec par onglet, plusieurs specs du même dépôt en
+parallèle, « Export » pour le télécharger. La session y écrit grâce à `additionalDirectories`. Le découpage est écrit par la session dans
 `~/.clauded-git/specs/run-<id>.issues.json` ; la création des issues (et de leurs liens sous-issue et
 « bloquée par ») est faite par l'app avec `gh`, comme la publication des reviews. Des issues déjà
 créées sur GitHub (à la main, ou par la session) se rattachent avec « existing issue # » : la
@@ -120,19 +125,47 @@ session n'est pas sollicitée. Sur la branche de base ou d'intégration, l'app d
 
 ## Consommation des sessions
 
+- Modèle par défaut : Opus 5.6 (`CLAUDED_GIT_MODEL` pour changer), au lieu du `model` des réglages
+  Claude Code. Un onglet garde le modèle avec lequel il a commencé, ou celui choisi dans la barre d'état.
 - Effort `medium` par défaut (`CLAUDED_GIT_EFFORT` pour changer), au lieu de l'`effortLevel` des
   réglages Claude Code (souvent `high`). Réglable par onglet dans la barre d'état et la palette ;
   appliqué au tour suivant, retenu pour l'onglet.
-- Implémentations et résolutions de conflits : seulement les serveurs MCP du `.mcp.json` du dépôt
-  (`implementMcp` du profil : `project`, `none` ou `all`). Les chats, PR et specs gardent tout.
+- Serveurs MCP : les mêmes partout (compte, plugins, claude.ai), implémentations comprises.
+  `implementMcp` du profil les restreint pour les implémentations et résolutions de conflits :
+  `project` (le `.mcp.json` du dépôt seulement) ou `none` ; `all` par défaut.
 - Barre d'état : tokens du contexte (vert, orange dès 80 k, rouge dès 150 k ; seuils en tokens,
   pas en %, la fenêtre pouvant faire 1 M), et au clic ce qui les occupe (skills, CLAUDE.md, prompt
   système, outils, conversation). « Compacter » (`/compact`) proposé dès 80 k ; « Nouvelle
   conversation » (ou `/clear`) pour repartir de zéro dans le même onglet.
+- Modifier un message envoyé : crayon au survol de la bulle. La conversation repart de ce point dans
+  une copie de la session (`forkSession`), l'ancienne reste sur le disque. Les fichiers modifiés, commits et
+  commandes ne sont pas annulés. Impossible pendant que Claude travaille, ou avant un `/compact`.
 - « Envoyer au chat » d'une commande n'envoie que ses 40 dernières lignes et le chemin du log complet
   (`~/.clauded-git/logs/`), que la session ne lit que si besoin ; idem pour les conflits de merge.
 - Le prompt système des sessions leur demande de déléguer les recherches larges à un sous-agent
   Explore et de lire gros fichiers et logs par morceaux (pour les nouvelles sessions).
+
+## Tags des onglets
+
+Chaque onglet porte des tags, dans le rail (3 au plus) et dans l'en-tête du chat (tous, et le menu
+« Tag » pour poser les siens ; aussi au clic droit sur l'onglet dans le rail). Les tags enregistrés
+(« stand by », « reviewed »… au départ) sont proposés partout ; × en retire un de la liste sans
+l'enlever des onglets qui le portent. Un tag tapé ne va que sur son onglet : il reste proposé
+(« In use ») tant qu'un onglet ouvert le porte, puis disparaît ; ☆ le garde dans la liste. L'app pose les siens,
+un par groupe, d'après l'avancement :
+
+- PR : `implemented` (brouillon), `waiting for review`, `changes requested`, `approved`, `merged`, `PR closed` ;
+- CI : `CI running`, `CI failing` (PR ouverte) ;
+- intégration : `merging develop`, `merged develop`, `develop merge failed`, `resolving conflicts`,
+  puis `develop outdated` si la branche a reçu des commits depuis le merge ;
+- base : `conflicts with master` tant que le merge de la base dans la branche a échoué ;
+- actions : `deploying develop`, `deployed develop`, `deploy develop failed` (workflows GitHub
+  Actions lancés par le dernier merge de la branche, dans develop ou master).
+
+Le serveur relit en arrière-plan la PR et les workflows de chaque onglet : toutes les 20 s quand
+quelque chose tourne (CI, workflow, merge) et pendant 10 min après un merge fait par l'app, toutes
+les 5 min sinon. Il pousse aussi ces liens à l'UI : l'en-tête d'un onglet les affiche dès l'arrivée.
+Un tag en cours pulse dans le rail. La palette (⌘K) retrouve les onglets par leurs tags.
 
 ## Profils de dépôt
 

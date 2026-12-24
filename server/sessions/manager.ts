@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
+import { join } from 'node:path';
 import {
+    forkSession,
     getSessionMessages,
     type CanUseTool,
     type EffortLevel,
@@ -16,7 +18,7 @@ import {
 } from '@anthropic-ai/claude-agent-sdk';
 import { artifactInstructions } from '../artifacts.js';
 import { approvalSettings, planAutoApproval, saveApprovalSettings } from '../approval.js';
-import { DEFAULT_EFFORT } from '../config.js';
+import { DATA_DIR, DEFAULT_EFFORT, DEFAULT_MODEL } from '../config.js';
 import { getRepo, getRun, updateRun } from '../db.js';
 import { probeUsage, readUsage } from './account.js';
 import { PromptQueue, sessionOptions } from './options.js';
@@ -111,6 +113,15 @@ export interface AnswerParams {
     remember?: boolean | undefined;
 }
 
+/** Images jointes à un message relu : un message modifié les garde. */
+function imagesOf(message: SessionMessage): ImageAttachment[] {
+    const content = (message.message as { content?: unknown } | undefined)?.content;
+    if (!Array.isArray(content)) return [];
+    return (content as Array<{ type: string; source?: { type: string; media_type?: string; data?: string } }>).flatMap((block) =>
+        block.type === 'image' && block.source?.type === 'base64' && block.source.data ? [{ mediaType: block.source.media_type as ImageAttachment['mediaType'], data: block.source.data }] : [],
+    );
+}
+
 /** Un message relu depuis le transcript d'une session, remis dans la forme des messages du SDK. */
 function fromHistory(message: SessionMessage): SDKMessage {
     return {
@@ -192,6 +203,9 @@ export class SessionManager extends EventEmitter<ManagerEvents> {
         this.emit('run', run);
     }
 
+    /** Onglets dont un message est en cours de modification (voir `editMessage`). */
+    private readonly editing = new Set<number>();
+
     /** Démarre la session d'un onglet (nouvelle, ou reprise de `run.sessionId`). Sans effet si déjà vivante. */
     open(runId: number): Promise<Run> {
         const existing = this.live.get(runId);
@@ -224,13 +238,15 @@ export class SessionManager extends EventEmitter<ManagerEvents> {
                 cwd: run.cwd,
                 resume: run.sessionId ?? undefined,
                 permissionMode: run.permissionMode ?? undefined,
-                model: run.model ?? undefined,
+                model: run.model ?? DEFAULT_MODEL,
                 effort: run.effort ?? DEFAULT_EFFORT,
                 onlyMcp,
                 appMcp: appMcp ? { [APP_MCP]: appMcp } : undefined,
                 includePartialMessages: true,
                 canUseTool: (tool, input, options) => this.decidePermission(live, tool, input, options),
                 appendSystemPrompt: [artifactInstructions(run.id), CONTEXT_HINTS, ...(intent ? [intent] : [])].join('\n\n'),
+                // Onglet spec : la spec et le découpage vivent dans les données de l'app, hors du dépôt.
+                additionalDirectories: run.type === 'spec' ? [join(DATA_DIR, 'specs')] : undefined,
                 hooks,
             }),
         });
@@ -523,6 +539,42 @@ export class SessionManager extends EventEmitter<ManagerEvents> {
         const run = await this.open(runId);
         this.emit('reset', runId);
         return run;
+    }
+
+    /**
+     * Modifie un message déjà envoyé : la conversation repart de ce point. Le début est copié dans une
+     * nouvelle session, l'ancienne reste sur le disque. Les fichiers, commits et commandes ne sont pas annulés.
+     */
+    async editMessage(runId: number, uuid: string, text: string): Promise<Run> {
+        const run = getRun(runId);
+        if (!run?.sessionId) throw new Error('this tab has no conversation to edit');
+        if (this.editing.has(runId)) throw new Error('a message is already being edited in this tab');
+        const checkIdle = (): void => {
+            const state = this.live.get(runId)?.run.state;
+            if (state === 'running' || state === 'waiting' || state === 'starting') throw new Error('Claude is still working: interrupt the turn before editing a message.');
+        };
+        this.editing.add(runId);
+        try {
+            checkIdle();
+            const history = await getSessionMessages(run.sessionId, { dir: run.cwd });
+            const index = history.findIndex((message) => message.uuid === uuid && message.type === 'user' && message.parent_tool_use_id === null);
+            // Absent de la chaîne : avant un /compact, ou glissé dans un tour déjà en cours.
+            if (index < 0) throw new Error('this message cannot be edited: it was sent before a compaction, or while Claude was already working');
+            const images = imagesOf(history[index]!);
+            if (!text.trim() && images.length === 0) throw new Error('the message is empty');
+            const previous = history[index - 1];
+            const sessionId = previous ? (await forkSession(run.sessionId, { dir: run.cwd, upToMessageId: previous.uuid, title: run.title })).sessionId : null;
+            // Un message a pu partir pendant la copie.
+            checkIdle();
+            this.close(runId);
+            updateRun(runId, { sessionId, lastError: null });
+            await this.open(runId);
+            this.emit('reset', runId);
+            await this.prompt(runId, text, images);
+            return getRun(runId)!;
+        } finally {
+            this.editing.delete(runId);
+        }
     }
 
     /** Ferme la session Claude d'un onglet (le transcript reste reprenable). */

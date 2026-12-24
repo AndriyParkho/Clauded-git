@@ -14,6 +14,7 @@ import { guardOrigin } from './security.js';
 import { sessions } from './sessions/manager.js';
 import { specWatcher } from './spec.js';
 import { registerWebSocket, wireSessionEvents } from './ws.js';
+import { startTagTracking } from './tags.js';
 
 const app = Fastify({ logger: { level: process.env.LOG_LEVEL ?? 'warn' } });
 
@@ -52,4 +53,5 @@ void purgeHelperSessions().then((n) => n > 0 && app.log.info(`removed ${n} saved
 await reviewWatcher.start();
 await specWatcher.start();
 watchBatches();
+startTagTracking();
 console.log(`Clauded GIT: http://${HOST}:${PORT}${existsSync(webDist) ? '' : '  (UI: also start vite, or npm run dev)'}`);

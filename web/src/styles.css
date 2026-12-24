@@ -427,6 +427,17 @@ button.sub-tag:hover { color: var(--fg); border-color: var(--line-strong); }
 .msg.assistant { background: var(--panel); border: 1px solid var(--line); }
 .msg.streaming { border-style: dashed; border-color: var(--line-strong); }
 .user-text { font-family: inherit; font-size: 14px; }
+/* Modifier un message envoyé : crayon au survol, puis saisie à la place de la bulle. */
+.user-line { align-self: flex-end; display: flex; align-items: flex-start; gap: 6px; max-width: 100%; }
+.user-line > .msg.user { min-width: 0; }
+.user-edit { opacity: 0; flex-shrink: 0; margin-top: 6px; }
+.user-line:hover > .user-edit, .user-edit:focus-visible { opacity: 1; }
+.user-line:hover > .user-edit:disabled { opacity: 0.4; }
+.msg.user.user-editor { width: 100%; flex-shrink: 0; display: flex; flex-direction: column; gap: 8px; }
+.user-editor textarea { width: 100%; resize: none; font-family: inherit; font-size: 14px; }
+.user-editor .muted, .user-edit-warning { font-size: 12.5px; }
+.user-edit-warning { color: var(--warn); }
+.user-edit-actions { display: flex; align-items: center; gap: 8px; }
 .meta { color: var(--dim); font-size: 12px; padding: 2px 4px; }
 .meta.error { color: var(--ko); }
 .system-note, .thinking { max-width: 920px; font-size: 12.5px; color: var(--dim); }
@@ -1099,3 +1110,53 @@ button.english-coach { cursor: pointer; }
 .english-text { white-space: pre-wrap; word-break: break-word; margin: 0; padding: 8px 10px; border-radius: var(--radius); background: var(--panel-2); font-size: 12.5px; max-height: 240px; overflow: auto; }
 .english-setting { display: flex; gap: 10px; align-items: flex-start; max-width: 720px; line-height: 1.45; }
 .english-setting input { margin-top: 3px; }
+
+/* Tags des onglets : ceux de l'app (couleur selon l'état) et les miens (contour neutre). */
+.run-tags { display: inline-flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
+.rail-tab-text .run-tags { margin-top: 2px; row-gap: 3px; }
+.run-tag { flex-shrink: 0; }
+.run-tag { display: inline-flex; align-items: center; font-size: 11px; line-height: 16px; padding: 0 6px; border-radius: var(--radius-pill); border: 1px solid var(--line-strong); color: var(--fg-soft); white-space: nowrap; max-width: 160px; overflow: hidden; text-overflow: ellipsis; }
+.rail-tab-text .run-tag { font-size: 10.5px; line-height: 15px; padding: 0 5px; max-width: 110px; }
+.run-tag.manual { color: var(--fg); background: var(--raised); }
+.run-tag.more { color: var(--dim); border-style: dashed; }
+.run-tag.tone-neutral { color: var(--dim); }
+.run-tag.tone-progress { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 55%, transparent); }
+.run-tag.tone-ok { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 50%, transparent); }
+.run-tag.tone-warn { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 55%, transparent); }
+.run-tag.tone-error { color: var(--ko); border-color: var(--ko); background: color-mix(in srgb, var(--ko) 12%, transparent); }
+.run-tags-bar { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.tag-menu .menu-trigger { padding: 1px 6px; font-size: 11.5px; }
+.tag-menu .menu-items { min-width: 260px; max-height: 70vh; overflow-y: auto; }
+.tag-menu-auto { display: flex; flex-direction: column; gap: 2px; padding: 4px 10px; font-size: 12px; }
+.tag-menu-item { display: flex; align-items: center; gap: 6px; }
+.tag-menu-item.checked { color: var(--accent); }
+.tag-menu-form { padding: 6px 8px; }
+.tag-menu-form input { width: 100%; }
+/* Tags dans le menu clic droit d'un onglet du rail : pastilles à cocher, puis le champ. */
+.tag-picker { display: flex; flex-direction: column; gap: 6px; padding: 2px 8px 6px; max-width: 280px; }
+.tag-picker-chips { display: flex; flex-wrap: wrap; gap: 4px; }
+/* Pastille = bouton du tag + bouton × (enregistré) ou ☆ (en usage, pas enregistré), visible au survol.
+   Plus précis que `.menu-items button` (lignes pleine largeur sans bordure). */
+.tag-pick-wrap { display: inline-flex; align-items: center; border: 1px solid var(--line-strong); border-radius: var(--radius-pill); color: var(--fg-soft); }
+.tag-pick-wrap.one-off { border-style: dashed; }
+.tag-pick-wrap:hover, .tag-pick-wrap:focus-within { border-color: var(--accent); color: var(--fg-strong); }
+.tag-pick-wrap.checked { color: var(--accent-strong); border-color: var(--accent); background: var(--accent-soft); }
+.menu-items .tag-picker .tag-pick-wrap button { display: inline-flex; width: auto; gap: 3px; background: none; color: inherit; font-size: 11.5px; line-height: 18px; border-radius: var(--radius-pill); }
+.menu-items .tag-picker .tag-pick-wrap button.tag-pick { padding: 0 1px 0 8px; }
+.menu-items .tag-picker .tag-pick-wrap button.tag-action { padding: 0 5px 0 1px; color: var(--dim); visibility: hidden; }
+.menu-items .tag-picker .tag-pick-wrap:hover button.tag-action, .menu-items .tag-picker .tag-pick-wrap:focus-within button.tag-action { visibility: visible; }
+.menu-items .tag-picker .tag-pick-wrap button.tag-action:hover { color: var(--fg-strong); }
+.menu-items .tag-picker .tag-pick-wrap button:hover:not(:disabled) { background: none; }
+/* Lignes du menu de l'en-tête : le tag, puis × ou ☆ au survol. */
+.menu-items .tag-row { display: flex; align-items: center; }
+.menu-items .tag-row > button.tag-menu-item { flex: 1; min-width: 0; }
+.menu-items .tag-row > button.tag-action { width: auto; padding: 4px 10px; color: var(--dim); visibility: hidden; }
+.menu-items .tag-row:hover > button.tag-action, .menu-items .tag-row:focus-within > button.tag-action { visibility: visible; }
+.menu-items .tag-row > button.tag-action:hover { color: var(--fg-strong); }
+.tag-menu-empty { padding: 4px 10px; font-size: 12px; }
+.tag-picker .tag-menu-form { padding: 0; }
+.tag-picker .tag-menu-form input { width: 100%; }
+/* Tag « en cours » (CI, déploiement, merge) : un point qui pulse, pour le repérer dans le rail. */
+.run-tag.tone-progress::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: currentColor; margin-right: 4px; flex-shrink: 0; animation: tag-pulse 1.4s ease-in-out infinite; }
+@keyframes tag-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.25; } }
+@media (prefers-reduced-motion: reduce) { .run-tag.tone-progress::before { animation: none; } }

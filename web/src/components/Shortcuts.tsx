@@ -1,4 +1,5 @@
 import '../styles/notifications.css';
+import { keyLetter, loadKeyboardLayout } from '../keys';
 import type { ReactElement } from 'react';
 import { useEffect } from 'react';
 import { nextWaiting, refreshPermission, useNotificationPrefs } from '../attention';
@@ -63,10 +64,13 @@ function scrollChat(e: KeyboardEvent): boolean {
  * Raccourcis globaux : ⌘K palette, ⌘B rail, ⌥1…⌥9 et ⌥↑/⌥↓ pour changer d’onglet, ⌥W pour le fermer, ⌥A pour le
  * prochain onglet qui attend, ⌥I pour écrire dans le chat (Échap pour en sortir), ? pour l'aide ; le fil
  * du chat défile au clavier (voir `scrollChat`).
- * ⌥ + chiffre ou lettre est lu sur `code` : sur Mac, `key` donne le caractère spécial (¡, ™, æ…).
+ * ⌥ + chiffre est lu sur `code`, ⌥ + lettre sur `keyLetter` (disposition du clavier : en AZERTY, W est en `KeyZ`) ;
+ * sur Mac, `key` donne le caractère spécial (¡, ™, æ…).
  */
 export function useShortcuts(): void {
     useEffect(() => {
+        loadKeyboardLayout();
+        window.addEventListener('focus', loadKeyboardLayout);
         const onKey = (e: KeyboardEvent): void => {
             const ui = useUi.getState();
             const mod = e.metaKey || e.ctrlKey;
@@ -80,8 +84,24 @@ export function useShortcuts(): void {
                 ui.toggleRail();
                 return;
             }
-            // ⌥I : écrire dans le chat du volet actif, depuis n'importe où.
-            if (e.altKey && !mod && !e.shiftKey && e.code === 'KeyI') {
+            // ⌃W : ferme l'onglet du volet actif, partout, même depuis la saisie du chat. Sur Mac, ⌃W ne tape
+            // rien et ne déplace pas le curseur, au contraire de ⌥W (gardé hors des champs) ; ⌘W ferme la
+            // fenêtre du navigateur ou d'Electron et ne peut pas servir.
+            if (e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && keyLetter(e) === 'w' && !dialogOpen()) {
+                const shown = paneRun(ui.focusedPane);
+                const run = shown === undefined ? undefined : useStore.getState().runs.find((r) => r.id === shown);
+                if (run) {
+                    e.preventDefault();
+                    void closeRun(run);
+                }
+                return;
+            }
+            // ⌥ + touche dans un champ de saisie : elle reste au champ. Sur Mac, ⌥ tape des caractères
+            // ({ = ⌥5 et [ = ⌥⇧5 en AZERTY, ~ = ⌥N…) et ⌥←/→/↑/↓ déplacent le curseur. Seule exception,
+            // ⌥↵ / ⌥Espace pour approuver (voir ApprovalBar), qui ne passent pas par ici.
+            if (e.altKey && !mod && editable(e.target)) return;
+            // ⌥I : écrire dans le chat du volet actif, depuis n'importe où hors d'un champ.
+            if (e.altKey && !mod && !e.shiftKey && keyLetter(e) === 'i') {
                 const input = chatInput();
                 if (input && !dialogOpen()) {
                     e.preventDefault();
@@ -111,9 +131,8 @@ export function useShortcuts(): void {
                     }
                     return;
                 }
-                // ⌥W : ferme l'onglet affiché dans le volet actif, comme son ×. Aussi depuis la saisie du chat
-                // (« ∑ » n'y est presque jamais tapé), pour ne pas devoir en sortir d'abord.
-                if (e.code === 'KeyW' && !e.shiftKey) {
+                // ⌥W : ferme l'onglet affiché dans le volet actif, comme son ×.
+                if (keyLetter(e) === 'w' && !e.shiftKey) {
                     const shown = paneRun(ui.focusedPane);
                     const run = shown === undefined ? undefined : runs.find((r) => r.id === shown);
                     if (run) {
@@ -122,19 +141,18 @@ export function useShortcuts(): void {
                     }
                     return;
                 }
-                // ⌥A tape « å » sur Mac : dans un champ de saisie, la touche reste au champ.
-                if (e.code === 'KeyA' && !e.shiftKey && !editable(e.target)) {
+                if (keyLetter(e) === 'a' && !e.shiftKey) {
                     const run = nextWaiting(order, paneRun(ui.focusedPane));
                     if (run) {
                         e.preventDefault();
                         showRun(run.id);
-                    } else if (!editable(e.target)) {
+                    } else {
                         e.preventDefault();
                         useStore.getState().notify('No other tab is waiting for your reply.', { kind: 'info', key: 'next-waiting' });
                     }
                     return;
                 }
-                if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && !editable(e.target) && order.length > 0) {
+                if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && order.length > 0) {
                     e.preventDefault();
                     const shown = paneRun(ui.focusedPane);
                     const current = shown === undefined ? -1 : order.findIndex((r) => r.id === shown);
@@ -151,13 +169,16 @@ export function useShortcuts(): void {
             }
         };
         window.addEventListener('keydown', onKey);
-        return () => window.removeEventListener('keydown', onKey);
+        return () => {
+            window.removeEventListener('keydown', onKey);
+            window.removeEventListener('focus', loadKeyboardLayout);
+        };
     }, []);
 }
 
 const KEYS: Array<{ keys: string[]; label: string }> = [
     { keys: [MOD, 'K'], label: 'Palette: tabs, pages, new chat, past sessions' },
-    { keys: [ALT, 'I'], label: 'Write in the chat of the current pane (Esc to leave the input)' },
+    { keys: [ALT, 'I'], label: 'Write in the chat of the current pane (Esc to leave the input). The ⌥ shortcuts work outside text fields, where ⌥ types characters' },
     { keys: ['↑', '↓'], label: 'Chat: scroll a little (outside the input)' },
     { keys: ['PgUp', 'PgDn'], label: 'Chat: scroll a page, also from the input (fn ↑ / fn ↓ on a Mac)' },
     { keys: ['Space', '⇧ Space'], label: 'Chat: scroll a page down / up (outside the input, when nothing waits for approval)' },
@@ -166,7 +187,7 @@ const KEYS: Array<{ keys: string[]; label: string }> = [
     { keys: [ALT, '1…9'], label: 'Go to the nth tab in the rail' },
     { keys: [ALT, '↑ / ↓'], label: 'Previous / next tab' },
     { keys: [ALT, 'A'], label: 'Next tab waiting for your reply' },
-    { keys: [ALT, 'W'], label: 'Close the current tab (moves it to Done on the home page)' },
+    { keys: ['⌃', 'W'], label: 'Close the current tab (moves it to Done on the home page), also from the chat input; ⌥W works too outside text fields' },
     { keys: [ALT, 'click'], label: 'Open a rail tab to the side (or drag it to the right)' },
     { keys: [MOD, '↵'], label: 'In the palette: open to the side' },
     { keys: ['j', 'k'], label: 'Issues and PRs: next / previous row (also ↓ ↑)' },

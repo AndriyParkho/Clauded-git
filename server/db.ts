@@ -1,7 +1,7 @@
 import { DatabaseSync, type SQLInputValue, type SQLOutputValue } from 'node:sqlite';
 import type { EffortLevel, PermissionMode } from '@anthropic-ai/claude-agent-sdk';
 import { DB_PATH } from './config.js';
-import type { BatchItem, CommentReply, DraftLabel, FeedbackStatus, NewStyleFeedback, StyleFeedback, HomeColumn, HomeItem, HomeAssigned, HomeKind, HomeReview, InstallStatus, InvestigationEnv, Repo, ReviewDraft, ReviewEvent, Run, RunIntent, RunState, RunType } from '../shared/protocol.js';
+import type { AutoTag, BatchItem, CommentReply, DraftLabel, FeedbackStatus, NewStyleFeedback, StyleFeedback, HomeColumn, HomeItem, HomeAssigned, HomeKind, HomeReview, InstallStatus, InvestigationEnv, Repo, ReviewDraft, ReviewEvent, Run, RunIntent, RunState, RunType } from '../shared/protocol.js';
 
 export const db = new DatabaseSync(DB_PATH);
 
@@ -214,6 +214,8 @@ const RUN_MIGRATIONS: Array<[column: string, definition: string]> = [
     ['parent_issue', 'INTEGER'],
     ['parent_title', 'TEXT'],
     ['auto_approve', 'INTEGER'],
+    ['tags', 'TEXT'],
+    ['auto_tags', 'TEXT'],
 ];
 const runColumns = new Set(db.prepare('PRAGMA table_info(run)').all().map((row) => String(row.name)));
 for (const [column, definition] of RUN_MIGRATIONS) {
@@ -301,6 +303,25 @@ export function deleteRepo(id: number): void {
 // Runs (onglets)
 // ---------------------------------------------------------------------------------------------
 
+/** Colonne JSON d'une liste (tags) ; vide si absente ou illisible. */
+function jsonList<T>(value: unknown): T[] {
+    if (typeof value !== 'string' || !value) return [];
+    try {
+        const parsed: unknown = JSON.parse(value);
+        return Array.isArray(parsed) ? (parsed as T[]) : [];
+    } catch {
+        return [];
+    }
+}
+
+/** Tags d'un onglet : ceux posés à la main et/ou ceux de l'app. */
+export function setRunTags(id: number, patch: { tags?: string[]; autoTags?: AutoTag[] }): Run | undefined {
+    if (patch.tags !== undefined) db.prepare('UPDATE run SET tags = ?, updated_at = ? WHERE id = ?').run(JSON.stringify(patch.tags), now(), id);
+    // Les tags de l'app ne changent pas `updated_at` : ce n'est pas une activité de l'onglet.
+    if (patch.autoTags !== undefined) db.prepare('UPDATE run SET auto_tags = ? WHERE id = ?').run(JSON.stringify(patch.autoTags), id);
+    return getRun(id);
+}
+
 function toRun(row: Row): Run {
     return {
         id: num(row.id),
@@ -331,6 +352,8 @@ function toRun(row: Row): Run {
         parentIssue: numOrNull(row.parent_issue),
         parentTitle: str(row.parent_title),
         autoApprove: row.auto_approve === null || row.auto_approve === undefined ? null : num(row.auto_approve) === 1,
+        tags: jsonList<string>(row.tags),
+        autoTags: jsonList<AutoTag>(row.auto_tags),
         createdAt: text(row.created_at),
         updatedAt: text(row.updated_at),
     };
@@ -421,6 +444,7 @@ const RUN_COLUMNS: Partial<Record<keyof Run, string>> = {
     parentIssue: 'parent_issue',
     parentTitle: 'parent_title',
     autoApprove: 'auto_approve',
+    specPath: 'spec_path',
 };
 
 /**

@@ -192,6 +192,8 @@ export const api = {
     openRun: (id: number) => request<Run>('POST', `/api/runs/${id}/open`),
     closeRun: (id: number) => request<Run>('POST', `/api/runs/${id}/close`),
     renameRun: (id: number, title: string) => request<Run>('PATCH', `/api/runs/${id}`, { title }),
+    setTags: (id: number, tags: string[]) => request<Run>('PUT', `/api/runs/${id}/tags`, { tags }),
+    setTagList: (tags: string[]) => request<{ tags: string[] }>('PUT', '/api/tags', { tags }),
     deleteRun: (id: number) => request<{ ok: true }>('DELETE', `/api/runs/${id}`),
 
     worktree: (id: number) => request<WorktreeInfo>('GET', `/api/runs/${id}/worktree`),
@@ -203,6 +205,7 @@ export const api = {
     exec: (id: number, command: string, project?: string) => request<JobInfo>('POST', `/api/runs/${id}/exec`, { command, ...(project ? { project } : {}) }),
     install: (id: number) => request<JobInfo>('POST', `/api/runs/${id}/install`),
     commitPush: (id: number, allowProtected = false) => request<JobInfo>('POST', `/api/runs/${id}/commit-push`, { allowProtected }),
+    editMessage: (id: number, uuid: string, text: string) => request<Run>('POST', `/api/runs/${id}/edit-message`, { uuid, text }),
     resetRun: (id: number) => request<Run>('POST', `/api/runs/${id}/reset`),
     sendJob: (id: string) => request<{ ok: true }>('POST', `/api/jobs/${id}/send`),
     stopJob: (jobId: string) => request<{ ok: true }>('POST', `/api/jobs/${jobId}/stop`),

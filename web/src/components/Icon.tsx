@@ -16,6 +16,7 @@ const PATHS = {
     merge: 'M18 18m-3 0a3 3 0 1 0 6 0a3 3 0 1 0 -6 0 M6 6m-3 0a3 3 0 1 0 6 0a3 3 0 1 0 -6 0 M6 21V9a9 9 0 0 0 9 9',
     search: 'M11 11m-8 0a8 8 0 1 0 16 0a8 8 0 1 0 -16 0 M21 21l-4.35-4.35',
     plus: 'M12 5v14 M5 12h14',
+    pencil: 'M17 3a2.83 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5z M15 5l4 4',
     x: 'M18 6L6 18 M6 6l12 12',
     chevronDown: 'M6 9l6 6 6-6',
     chevronRight: 'M9 18l6-6-6-6',
@@ -35,6 +36,7 @@ const PATHS = {
     investigate: 'M22 12h-4l-3 9L9 3l-3 9H2',
     question: 'M12 12m-9 0a9 9 0 1 0 18 0a9 9 0 1 0 -18 0 M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3 M12 17h.01',
     commit: 'M12 8a4 4 0 1 0 0 8a4 4 0 1 0 0-8M3 12h5M16 12h5',
+    tag: 'M12.6 2.6A2 2 0 0 0 11.2 2H4a2 2 0 0 0-2 2v7.2a2 2 0 0 0 .6 1.4l8.7 8.7a2.4 2.4 0 0 0 3.4 0l6.6-6.6a2.4 2.4 0 0 0 0-3.4z M7.5 7.5h.01',
 } as const;
 
 export type IconName = keyof typeof PATHS;

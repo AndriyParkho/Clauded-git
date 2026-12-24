@@ -27,6 +27,7 @@ import { getPull, listPulls, pullDiff } from './pulls.js';
 import { addRepo, isDirectory, repoSessions, scanRepos } from './repos.js';
 import { importReviewFile, publishReview, reviewState } from './review.js';
 import { sessions } from './sessions/manager.js';
+import { applyPullTags, refreshRunTags, setManualTags, setTagList } from './tags.js';
 import { listSkills } from './skills.js';
 import { addFalsePositive, falsePositivesInfo, openFalsePositives, suggestFalsePositive } from './falsePositives.js';
 import { createPlanIssues, generatePlan, getPlan, importPlanFile, linkExistingIssues, readSpec, specVersionContent, specWatcher, startSpec, updatePlan, type NewSpec } from './spec.js';
@@ -292,7 +293,29 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
         const repo = run?.repoId != null ? getRepo(run.repoId) : undefined;
         // Pas de dépôt GitHub (spec dans un dossier, chat libre) : pas de liens, sans erreur.
         if (!run || !repo?.owner || (run.issueNumber === null && run.prNumber === null && !run.branch)) return { links: [], workflows: [] };
+        // Les badges de l'en-tête sont relus en fin de tour : les tags de l'onglet aussi.
+        void refreshRunTags(run).catch(() => undefined);
         return runLinks(repo, run);
+    });
+
+    /** Tags enregistrés, proposés dans les menus de tags. */
+    app.put<{ Body: { tags?: unknown } }>('/api/tags', async (request, reply) => {
+        try {
+            if (!Array.isArray(request.body?.tags)) throw new Error('`tags` must be a list');
+            return { tags: setTagList(request.body.tags.map(String)) };
+        } catch (error) {
+            return fail(reply, error);
+        }
+    });
+
+    /** Tags posés à la main sur un onglet. */
+    app.put<{ Params: { id: string }; Body: { tags?: unknown } }>('/api/runs/:id/tags', async (request, reply) => {
+        try {
+            if (!Array.isArray(request.body?.tags)) throw new Error('`tags` must be a list');
+            return setManualTags(Number(request.params.id), request.body.tags.map(String));
+        } catch (error) {
+            return fail(reply, error);
+        }
     });
 
     app.get<{ Params: { id: string } }>('/api/runs/:id/artifacts', async (request) => listArtifacts(Number(request.params.id)));
@@ -620,6 +643,19 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
         }
     });
 
+    /** Message déjà envoyé, modifié : la conversation repart de ce point. */
+    app.post<{ Params: { id: string }; Body: { uuid?: string; text?: string } }>('/api/runs/:id/edit-message', async (request, reply) => {
+        const { uuid, text } = request.body ?? {};
+        if (typeof uuid !== 'string' || typeof text !== 'string') return reply.code(400).send({ error: 'missing uuid or text' });
+        const run = getRun(Number(request.params.id));
+        if (!run) return reply.code(404).send({ error: 'tab not found' });
+        try {
+            return await sessions.editMessage(run.id, uuid, text);
+        } catch (error) {
+            return reply.code(409).send({ error: error instanceof Error ? error.message : String(error) });
+        }
+    });
+
     /** Sortie d'une commande envoyée au chat de son onglet : la fin, et le chemin du log complet. */
     app.post<{ Params: { id: string } }>('/api/jobs/:id/send', async (request, reply) => {
         const job = jobs.get(request.params.id);
@@ -687,8 +723,21 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
         const branch = run.branch ?? (await chatBranch(repo, run));
         const number = run.prNumber ?? (branch ? (await pullRequestForBranch(repo, branch).catch(() => undefined))?.number : undefined);
         if (number === undefined) return { pull: null };
-        const pull = await getPull(repo, number);
+        let pull = await getPull(repo, number);
+        // PR de l'onglet fermée sans merge (base supprimée sous une PR empilée, PR refaite…) et une autre
+        // PR ouverte sur la même branche : l'onglet suit la nouvelle (diff, Git, base, review).
+        if (run.prNumber !== null && pull.state === 'CLOSED' && branch) {
+            const latest = await pullRequestForBranch(repo, branch).catch(() => undefined);
+            if (latest && latest.number !== run.prNumber && latest.state === 'OPEN') {
+                pull = await getPull(repo, latest.number);
+                updateRun(run.id, { prNumber: latest.number, prUrl: latest.url, baseBranch: pull.baseRefName });
+                sessions.notifyRun(run.id);
+                applyPullTags(getRun(run.id) ?? run, pull);
+                return { pull };
+            }
+        }
         syncRunBase(run, pull);
+        applyPullTags(run, pull);
         return { pull };
     });
 

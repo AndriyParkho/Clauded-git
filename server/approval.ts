@@ -8,7 +8,7 @@ import type { ApprovalSettings } from '../shared/protocol.js';
  */
 
 const KEY = 'approval';
-const DEFAULTS: ApprovalSettings = { auto: false, minSeconds: 1, maxSeconds: 5 };
+const DEFAULTS: ApprovalSettings = { auto: false, minSeconds: 1, maxSeconds: 8 };
 const LIMIT_SECONDS = 600;
 
 let current: ApprovalSettings = normalize(getSetting<Partial<ApprovalSettings>>(KEY));

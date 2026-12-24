@@ -31,14 +31,14 @@ async function projectMcp(dirs: string[]): Promise<Record<string, McpServerConfi
 
 /**
  * Serveurs MCP d'une session : tous pour un chat, une PR ou une spec ; pour une implémentation ou
- * une résolution de conflits, selon `implementMcp` du profil (par défaut, ceux du `.mcp.json` du
- * dépôt seulement). `undefined` : pas de restriction.
+ * une résolution de conflits, selon `implementMcp` du profil (par défaut tous, comme un chat ;
+ * `project` : ceux du `.mcp.json` du dépôt seulement). `undefined` : pas de restriction.
  */
 export async function sessionMcp(run: Run): Promise<Record<string, McpServerConfig> | undefined> {
     if (!isImplementation(run) && run.type !== 'merge') return undefined;
     const repo = run.repoId !== null ? getRepo(run.repoId) : undefined;
     if (!repo) return undefined;
-    const mode = (await loadProfile(repo).catch(() => undefined))?.implementMcp ?? 'project';
+    const mode = (await loadProfile(repo).catch(() => undefined))?.implementMcp ?? 'all';
     if (mode === 'all') return undefined;
     if (mode === 'none') return {};
     return projectMcp([run.cwd, repo.path]);

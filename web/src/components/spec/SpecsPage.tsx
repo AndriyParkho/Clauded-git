@@ -78,7 +78,7 @@ export function SpecsPage(): ReactElement {
             <h2>Spec</h2>
             <p className="muted spec-intro">
                 A Claude Code chat on the left, the spec rendered live on the right (an HTML page, like an artifact, or markdown for a .md file; comparable versions). Select a passage to comment on it: the comment goes with your next message. When
-                the spec is ready, Claude splits it into issues, you correct the split, and the app creates the issues on GitHub (parent, sub-issues, “blocked by”) and starts implementing them.
+                the spec is ready, Claude splits it into issues, you correct the split, and the app creates the issues on GitHub (parent, sub-issues, “blocked by”) and starts implementing them. The spec file is a working document kept by the app, outside the repository (Export in its tab to save it elsewhere).
             </p>
             <div className="form-row">
                 <select value={where} onChange={(e) => setWhere(e.target.value)}>
@@ -90,7 +90,10 @@ export function SpecsPage(): ReactElement {
                     <option value={OTHER}>Other folder…</option>
                 </select>
                 {where === OTHER && <input value={folder} onChange={(e) => setFolder(e.target.value)} placeholder="~/dev/my-idea (created if missing)" />}
-                <input className="spec-file-input" value={file} onChange={(e) => setFile(e.target.value)} title="Spec file, relative to the folder" />
+                <select value={file} onChange={(e) => setFile(e.target.value)} title="The spec file is kept in the app data (~/.clauded-git/specs), not in the repository: one per spec, exportable from its tab">
+                    <option value="SPEC.html">HTML page</option>
+                    <option value="SPEC.md">Markdown</option>
+                </select>
                 <button className="primary" disabled={busy || !where || (where === OTHER && !folder.trim())} onClick={() => void start()}>
                     New spec
                 </button>

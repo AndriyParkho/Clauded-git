@@ -68,6 +68,8 @@ export interface SessionParams {
     canUseTool: CanUseTool;
     /** Ajouté au prompt système Claude Code (consignes propres à l'app). */
     appendSystemPrompt?: string;
+    /** Dossiers où la session travaille en plus de `cwd` (fichiers de l'app : spec, découpage). */
+    additionalDirectories?: string[] | undefined;
     /** Hooks propres à l'onglet (garde-fous d'un chat en lecture seule). */
     hooks?: Partial<Record<HookEvent, HookCallbackMatcher[]>> | undefined;
 }
@@ -97,6 +99,7 @@ export function sessionOptions(params: SessionParams): Options {
         options.strictMcpConfig = true;
         options.settings = { disableClaudeAiConnectors: true };
     }
+    if (params.additionalDirectories?.length) options.additionalDirectories = params.additionalDirectories;
     if (params.hooks) options.hooks = params.hooks;
     if (params.maxTurns) options.maxTurns = params.maxTurns;
     if (params.abortController) options.abortController = params.abortController;

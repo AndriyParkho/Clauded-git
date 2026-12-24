@@ -22,6 +22,7 @@ import type {
     RepoPulls,
     ReviewState,
     Run,
+    RunLinks,
     ServerMessage,
     SlashCommandInfo,
     SpecFile,
@@ -189,6 +190,10 @@ interface State {
     specs: Record<number, SpecFile>;
     /** Découpage de la spec en issues, par onglet spec. */
     specPlans: Record<number, SpecPlan>;
+    /** Liens GitHub et workflows de chaque onglet, poussés par le serveur (relus en arrière-plan). */
+    runLinks: Record<number, RunLinks>;
+    /** Tags enregistrés, proposés dans les menus de tags. */
+    tagList: string[];
     /** Passages cités en attente, envoyés avec le prochain message de l'onglet. */
     quotes: Record<number, Quote[]>;
     /** Saisie en cours par onglet (texte et images), gardée quand on change d'onglet. */
@@ -312,6 +317,8 @@ export const useStore = create<State>((set, get) => ({
     cleanupJobs: {},
     specs: {},
     specPlans: {},
+    runLinks: {},
+    tagList: [],
     quotes: {},
     inputs: {},
     setInput: (runId, update) =>
@@ -415,6 +422,7 @@ export const useStore = create<State>((set, get) => ({
                     return {
                         repos: message.repos,
                         runs: message.runs,
+                        tagList: message.tagList,
                         activeRunId: state.activeRunId ?? message.runs.at(-1)?.id ?? null,
                         views,
                         approval: message.approval,
@@ -490,6 +498,12 @@ export const useStore = create<State>((set, get) => ({
                 break;
             case 'usage':
                 patchView(message.usage.runId, () => ({ usage: message.usage }));
+                break;
+            case 'tagList':
+                set({ tagList: message.tags });
+                break;
+            case 'runLinks':
+                set((s) => ({ runLinks: { ...s.runLinks, [message.runId]: message.links } }));
                 break;
             case 'job': {
                 // Un nettoyage (tâche de fond) qui se termine le signale, où que l'on soit dans l'app.

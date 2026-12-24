@@ -4,7 +4,8 @@ import { deleteSession } from '@anthropic-ai/claude-agent-sdk';
 import { CLAUDE_HOME, projectSlug } from './claudeHome.js';
 import { archiveRun, deleteRun, getRepo, getRun, updateRun } from './db.js';
 import { getIssue, pullRequestForBranch } from './github.js';
-import { checkoutIssue, IMPLEMENT_STEPS, implementPrompt, reopenableImplementRun, startInstall } from './implement.js';
+import { checkoutIssue, IMPLEMENT_STEPS, implementPrompt, reopenableImplementRun, reportStarted, startInstall } from './implement.js';
+import { markStarted } from './issueStatus.js';
 import { loadProfile } from './profiles.js';
 import { Progress } from './progress.js';
 import { sessions } from './sessions/manager.js';
@@ -135,7 +136,7 @@ export async function implementHere(runId: number, options: ImplementHereOptions
     if (target) return handOff(run, target, progress, options.handoff);
 
     const S = IMPLEMENT_STEPS;
-    progress.plan([...(options.compact ? [STEPS.compact] : []), S.issue, S.fetch, S.add, STEPS.move, S.session, S.prompt]);
+    progress.plan([...(options.compact ? [STEPS.compact] : []), S.issue, S.fetch, S.add, STEPS.move, S.session, S.prompt, S.status]);
     if (options.compact && run.sessionId) {
         progress.step(STEPS.compact);
         await sessions.open(run.id);
@@ -143,6 +144,7 @@ export async function implementHere(runId: number, options: ImplementHereOptions
     }
     progress.step(S.issue);
     const [profile, issue] = await Promise.all([loadProfile(repo), getIssue(repo, number)]);
+    const started = markStarted(repo, issue, profile).catch((error: unknown) => [String(error)]);
     const checkout = await checkoutIssue(repo, profile, issue, [], progress);
 
     // La session repart avec un autre répertoire, sans garde-fous ni consigne d'intention : on la ferme.
@@ -179,6 +181,7 @@ export async function implementHere(runId: number, options: ImplementHereOptions
         'Build on what was established in this conversation, but re-read a file before modifying it.',
     ].filter(Boolean);
     await sessions.prompt(run.id, [...preamble, '', implementPrompt(repo, issue, profile, checkout.branch, checkout.worktree, checkout.installing, [], options.note)].join('\n'));
+    await reportStarted(started, progress);
     return getRun(run.id) ?? run;
 }
 

@@ -4,6 +4,7 @@ import { ArtifactsBar } from './ArtifactsBar';
 import { AskCard } from './AskCard';
 import { Composer } from './Composer';
 import { coachMessage, EnglishCoachButton } from './EnglishCoach';
+import { RunTags } from '../RunTags';
 import { GithubLinks } from './GithubLinks';
 import { McpDialog } from './McpCard';
 import { MemoryDialog } from './MemoryDialog';
@@ -89,6 +90,7 @@ export function ChatView({ run, views, actions, panel, subtitle, wide, fullscree
                             </span>
                             {subtitle}
                             <GithubLinks run={run} />
+                            <RunTags run={run} />
                         </div>
                     </div>
                     {views && <div className="chat-views">{views}</div>}
@@ -99,7 +101,7 @@ export function ChatView({ run, views, actions, panel, subtitle, wide, fullscree
             <div className={`chat-body ${fullscreen && panel ? 'panel-full' : ''}`} ref={body}>
                 <div className="chat-main">
                     <QuoteSelection runId={run.id} className="quote-zone">
-                        {view ? <MessageList view={view} /> : <div className="messages-wrap muted pad">loading…</div>}
+                        {view ? <MessageList view={view} run={run} /> : <div className="messages-wrap muted pad">loading…</div>}
                     </QuoteSelection>
                     {view?.asks.map((ask) => (
                         <AskCard key={ask.id} ask={ask} />

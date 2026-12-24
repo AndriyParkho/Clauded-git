@@ -2,7 +2,7 @@ import type { ReactElement } from 'react';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { api, type Profile, type ProjectsInfo } from '../../api';
 import { useStore } from '../../store';
-import { useResolveMerge } from '../MergeIntegration';
+import { ResolveConflictsButton } from '../MergeIntegration';
 import { Icon } from '../Icon';
 import { Menu, MenuLabel, MenuSeparator } from '../Menu';
 import type { JobInfo, Run } from '../../../../shared/protocol';
@@ -118,7 +118,10 @@ function CustomCommand({ repoId, project, onRun }: { repoId: number | null; proj
                 }}
             >
                 <input className="mono" value={text} onChange={(e) => setText(e.target.value)} placeholder="yarn test src/foo.test.ts" aria-label="Custom command" />
-                <button className="primary small" type="submit" disabled={!text.trim()}>
+                {/* Lancé dans le clic lui-même : le menu se ferme sur ce clic et retire le formulaire avant
+                    que le navigateur ne l'envoie (un bouton `submit` ne lançait donc rien). ↵ dans le
+                    champ passe par `onSubmit`. */}
+                <button className="primary small" type="button" disabled={!text.trim()} onClick={() => run(text)}>
                     Run
                 </button>
             </form>
@@ -235,7 +238,6 @@ function JobOutput({ job, className }: { job: JobInfo; className?: string }): Re
 /** Logs des commandes d'un onglet : état, dossier, sortie en direct, arrêt, envoi au chat. */
 export function JobsPanel({ run, jobs }: { run: Run; jobs: JobInfo[] }): ReactElement {
     const notify = useStore((s) => s.notify);
-    const resolve = useResolveMerge();
     const [full, setFull] = useState<string | null>(null);
     const ordered = [...jobs].reverse();
     const fullJob = jobs.find((j) => j.id === full);
@@ -284,14 +286,10 @@ export function JobsPanel({ run, jobs }: { run: Run; jobs: JobInfo[] }): ReactEl
                             ⤢ Full screen
                         </button>
                         {job.status === 'failed' && / → /.test(job.name) && job.name.startsWith('Merge ') && (
-                            <button className="small" onClick={() => void resolve(job)} title="In this chat if the merge ran in this tab's worktree, otherwise by an agent in the background (its log appears here)">
-                                Resolve conflicts
-                            </button>
+                            <ResolveConflictsButton job={job} title="In this chat if the merge ran in this tab's worktree, otherwise by an agent in the background (its log appears here)" />
                         )}
                         {job.status === 'failed' && job.name.startsWith('Resolve conflicts ') && (
-                            <button className="small" onClick={() => void resolve(job, true)} title="Opens a chat in the merge worktree, which is still in the middle of the merge">
-                                Continue in a chat
-                            </button>
+                            <ResolveConflictsButton job={job} chat label="Continue in a chat" title="Opens a chat in the merge worktree, which is still in the middle of the merge" />
                         )}
                     </div>
                     <JobOutput job={job} />

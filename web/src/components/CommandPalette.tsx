@@ -68,7 +68,7 @@ function useRepoProfile(repoId: number | null, open: boolean, runId: number | un
 
 const FALLBACK_MODELS: ModelChoice[] = [
     { value: 'claude-fable-5-1', displayName: 'Fable 5.1', description: '' },
-    { value: 'claude-opus-5-5', displayName: 'Opus 5.5', description: '' },
+    { value: 'claude-opus-5-6', displayName: 'Opus 5.6', description: '' },
     { value: 'claude-sonnet-5-5', displayName: 'Sonnet 5.5', description: '' },
     { value: 'claude-haiku-5-5', displayName: 'Haiku 5.5', description: '' },
 ];
@@ -363,9 +363,10 @@ export function CommandPalette(): ReactElement | null {
             id: `run-${run.id}`,
             group: 'Open tabs',
             label: run.title,
-            detail: `${repoName(run, allRepos)} · ${runMeta(run)} · ${STATE_LABEL[run.state]}`,
+            detail: [`${repoName(run, allRepos)} · ${runMeta(run)} · ${STATE_LABEL[run.state]}`, ...run.autoTags.map((t) => t.label), ...run.tags].join(' · '),
             icon: runIcon(run),
-            keywords: run.cwd,
+            // Les tags aussi : « stand by », « CI failing »… retrouvent leurs onglets.
+            keywords: [run.cwd, ...run.autoTags.map((t) => t.label), ...run.tags].join(' '),
             run: () => showRun(run.id),
             split: () => openToRight(run.id),
         }));

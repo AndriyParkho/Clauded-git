@@ -11,7 +11,7 @@ import type { EffortLevel, ModelChoice, Run, UsageInfo } from '../../../../share
 
 const FALLBACK_MODELS: ModelChoice[] = [
     { value: 'claude-fable-5-1', displayName: 'Fable 5.1', description: '' },
-    { value: 'claude-opus-5-5', displayName: 'Opus 5.5', description: '' },
+    { value: 'claude-opus-5-6', displayName: 'Opus 5.6', description: '' },
     { value: 'claude-sonnet-5-5', displayName: 'Sonnet 5.5', description: '' },
     { value: 'claude-haiku-5-5', displayName: 'Haiku 5.5', description: '' },
 ];

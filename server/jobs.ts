@@ -36,6 +36,14 @@ export class JobRunner extends EventEmitter<{ job: [JobInfo] }> {
         return this.jobs.get(id);
     }
 
+    /** Complète un job (état de la résolution de ses conflits) et le rediffuse. */
+    annotate(id: string, patch: Pick<JobInfo, 'resolution'>): void {
+        const job = this.jobs.get(id);
+        if (!job) return;
+        Object.assign(job, patch);
+        this.emit('job', { ...job });
+    }
+
     /** Démarre les étapes en séquence ; la première qui échoue arrête le job. */
     start(runId: number, name: string, steps: JobStep[], options: { onDone?: (job: JobInfo) => void; dir?: string } = {}): JobInfo {
         const job: JobInfo = { id: randomUUID(), runId, name, status: 'running', code: null, startedAt: new Date().toISOString(), endedAt: null, output: '', ...(options.dir ? { dir: options.dir } : {}) };

@@ -1,5 +1,6 @@
 import type { ReactElement } from 'react';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
+import { useStore } from '../../store';
 import { api } from '../../api';
 import { Icon } from '../Icon';
 import { Menu, MenuLabel } from '../Menu';
@@ -28,7 +29,11 @@ function workflowState(w: WorkflowLink): string {
  * tour (la PR apparaît dès que Claude l'a ouverte), et toutes les 30 s tant qu'un workflow tourne.
  */
 export function GithubLinks({ run }: { run: Run }): ReactElement | null {
-    const [data, setData] = useState<RunLinks>(EMPTY);
+    // Le serveur relit les liens de chaque onglet en arrière-plan et les pousse : affichés tout de
+    // suite en arrivant sur l'onglet, puis relus ici.
+    const pushed = useStore((s) => s.runLinks[run.id]);
+    const data = pushed ?? EMPTY;
+    const setData = useCallback((links: RunLinks) => useStore.setState((s) => ({ runLinks: { ...s.runLinks, [run.id]: links } })), [run.id]);
     const [tick, setTick] = useState(0);
     const linked = run.repoId !== null && (run.issueNumber !== null || run.prNumber !== null || run.branch !== null);
     const turnOver = run.state !== 'running' && run.state !== 'starting';
@@ -43,7 +48,7 @@ export function GithubLinks({ run }: { run: Run }): ReactElement | null {
         return () => {
             live = false;
         };
-    }, [run.id, linked, turnOver, tick]);
+    }, [run.id, run.prNumber, linked, turnOver, tick, setData]);
 
     useEffect(() => {
         if (!pending) return;

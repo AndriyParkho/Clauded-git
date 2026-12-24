@@ -29,8 +29,8 @@ function bridge(scrollY: number): string {
   }, 0));
   addEventListener('keydown', (e) => {
     if (e.key === 'Escape') return post({ kind: 'escape' });
-    // Raccourcis de l'app (⌥…, ⌘K, ⌘B) : la page a le focus après un clic, l'app ne les verrait pas.
-    const appKey = (e.altKey && !e.metaKey && !e.ctrlKey && e.key !== 'Alt') || ((e.metaKey || e.ctrlKey) && !e.altKey && /^[kb]$/i.test(e.key));
+    // Raccourcis de l'app (⌥…, ⌘K, ⌘B, ⌃W) : la page a le focus après un clic, l'app ne les verrait pas.
+    const appKey = (e.altKey && !e.metaKey && !e.ctrlKey && e.key !== 'Alt') || ((e.metaKey || e.ctrlKey) && !e.altKey && /^[kbw]$/i.test(e.key));
     if (appKey) { e.preventDefault(); return post({ kind: 'shortcut', key: e.key, code: e.code, altKey: e.altKey, metaKey: e.metaKey, ctrlKey: e.ctrlKey, shiftKey: e.shiftKey }); }
     const s = getSelection();
     if (s && !s.isCollapsed && e.key.length === 1 && !e.metaKey && !e.ctrlKey && !e.altKey) { e.preventDefault(); post({ kind: 'key', key: e.key }); }

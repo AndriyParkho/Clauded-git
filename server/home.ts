@@ -551,7 +551,7 @@ async function openItemSteps(row: HomeRow, chosenRepoId: number | undefined, pro
                 }
             }
             progress.plan(['Creating the spec tab', 'Draft placed in the input']);
-            progress.step('Creating the spec tab', `file SPEC-${slug(row.title)}.md in ${repoSlug(repo)}, starting the Claude session`);
+            progress.step('Creating the spec tab', `spec of ${repoSlug(repo)} kept in the app data (SPEC-${slug(row.title)}.md), starting the Claude session`);
             const { run, draft } = await startSpec({ repoId: repo.id, file: `SPEC-${slug(row.title)}.md` });
             const idea = [row.title, row.draft].filter(Boolean).join('\n\n');
             const titled = updateRun(run.id, { title: `Spec · ${row.title}`.slice(0, 60) }) ?? run;

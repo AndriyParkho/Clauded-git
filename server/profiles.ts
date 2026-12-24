@@ -40,8 +40,8 @@ export interface Profile {
      */
     bruno: string | null;
     /**
-     * Serveurs MCP des sessions d'implémentation (et de résolution de conflits) : `project` (ceux du
-     * `.mcp.json` du dépôt seulement), `none`, ou `all` (comme un chat : compte, plugins, claude.ai).
+     * Serveurs MCP des sessions d'implémentation (et de résolution de conflits) : `all` par défaut (comme
+     * un chat : compte, plugins, claude.ai), `project` (ceux du `.mcp.json` du dépôt seulement) ou `none`.
      * Moins de serveurs, c'est moins d'instructions et de noms d'outils envoyés à chaque requête.
      */
     implementMcp: 'project' | 'none' | 'all';
@@ -62,6 +62,11 @@ export interface Profile {
      * l'accueil tant que le travail n'a pas commencé. Comparaison sans emoji ni casse.
      */
     readyStatuses: string[];
+    /**
+     * Status (GitHub Project) d'une issue dont l'implémentation commence (elle et sa parente), le
+     * premier présent dans le projet. Comparaison sans emoji ni casse. Vide : Status inchangé.
+     */
+    doingStatuses: string[];
     /** Relever sur GitHub les reviews à faire de ce dépôt pour l'accueil (choisi depuis l'accueil). */
     homeReviews: boolean;
 }
@@ -130,11 +135,12 @@ async function guessProfile(repo: Repo): Promise<Profile> {
         selfReviewSkill: await defaultSelfReview(repo),
         instructions: '',
         // Une collection Bruno dans le dépôt : la fonction `bru-use` du .zshrc la bascule.
-        implementMcp: 'project',
+        implementMcp: 'all',
         commitModel: 'haiku',
         conflictModel: 'sonnet',
         reviewStatuses: ['Review'],
         readyStatuses: ['Ready', 'Doing'],
+        doingStatuses: ['Doing', 'In progress'],
         homeReviews: false,
         bruno: (await stat(join(repo.path, 'bruno')).then((s) => s.isDirectory()).catch(() => false)) ? 'bru-use {path}' : null,
     };

@@ -5,6 +5,7 @@ import { isEffort } from './config.js';
 import { getRun, listBatchItems, listRepos, listRuns, setRunParents } from './db.js';
 import { issueEvents, knownParent } from './github.js';
 import { homeChanged, homeEvents, listHomeItems, setHomeParents } from './home.js';
+import { linkEvents, tagList } from './tags.js';
 import { jobs } from './jobs.js';
 import { progressEvents } from './progress.js';
 import { reviewWatcher } from './review.js';
@@ -51,6 +52,8 @@ export function wireSessionEvents(): void {
     sessions.on('account', (account) => broadcast({ type: 'account', account }));
     sessions.on('mcp', (status) => broadcast({ type: 'mcp', status }));
     jobs.on('job', (job) => broadcast({ type: 'job', job }));
+    linkEvents.on('links', (runId, links) => broadcast({ type: 'runLinks', runId, links }));
+    linkEvents.on('tagList', (tags) => broadcast({ type: 'tagList', tags }));
     reviewWatcher.on('review', (review) => broadcast({ type: 'review', review }));
     progressEvents.on('progress', (opId, steps) => broadcast({ type: 'progress', opId, steps }));
     batchEvents.on('batch', (items) => broadcast({ type: 'batch', items }));
@@ -66,7 +69,7 @@ export async function registerWebSocket(app: FastifyInstance): Promise<void> {
             if (socket.readyState === socket.OPEN) socket.send(JSON.stringify(message));
         };
         const account = sessions.accountUsage;
-        send({ type: 'hello', runs: listRuns(), repos: listRepos(), ...(account ? { account } : {}), asks: sessions.pendingAsks(), approval: sessions.approvalSettings() });
+        send({ type: 'hello', runs: listRuns(), repos: listRepos(), ...(account ? { account } : {}), asks: sessions.pendingAsks(), approval: sessions.approvalSettings(), tagList: tagList() });
         send({ type: 'batch', items: listBatchItems() });
         // Une page qui s'ouvre veut des chiffres frais (sans relire plus d'une fois par minute).
         void sessions.refreshAccount();

@@ -6,6 +6,7 @@ import { api } from '../api';
 import { useStore, type Page } from '../store';
 import { ALT, MOD, openToRight, showRun, useUi } from '../ui';
 import { Icon, type IconName } from './Icon';
+import { TagChips, TagPicker } from './RunTags';
 import { Menu, MenuLabel, MenuSeparator } from './Menu';
 import { openNewIntent } from './NewIntentDialog';
 import { ProgressDock } from './Progress';
@@ -190,6 +191,8 @@ function TabMenu({ at, run, pinned, onClose, onRename }: { at: MenuAt; run: Run;
             return;
         }
         if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+        // Dans le champ « New tag… », les flèches restent au champ.
+        if ((e.target as HTMLElement).tagName === 'INPUT') return;
         const items = [...(list.current?.querySelectorAll<HTMLElement>('button:not(:disabled)') ?? [])];
         if (items.length === 0) return;
         e.preventDefault();
@@ -215,6 +218,9 @@ function TabMenu({ at, run, pinned, onClose, onRename }: { at: MenuAt; run: Run;
             <button role="menuitem" onClick={act(() => openToRight(run.id), false)} disabled={pane !== -1} title={pane !== -1 ? 'Already shown in a pane' : undefined}>
                 <Icon name="split" size={14} /> Open to the side <kbd>{ALT}-click</kbd>
             </button>
+            <MenuSeparator />
+            <MenuLabel>Tags</MenuLabel>
+            <TagPicker run={run} />
             <MenuSeparator />
             <button role="menuitem" className="rail-tab-menu-close" onClick={act(() => void closeRun(run), false)} title="The session can still be resumed">
                 <Icon name="x" size={14} /> Close tab
@@ -311,6 +317,7 @@ function TabItem({ run, index, collapsed, editing, menuOpen, dragging, drop, onE
                                 {run.title}
                             </span>
                             <span className="rail-tab-meta">{run.state === 'waiting' ? 'waiting for you' : runMeta(run)}</span>
+                            <TagChips run={run} limit={3} />
                         </span>
                     )}
                 </button>
@@ -330,7 +337,7 @@ function TabItem({ run, index, collapsed, editing, menuOpen, dragging, drop, onE
                     >
                         <Icon name="more" size={13} />
                     </button>
-                    <button className="rail-tab-close icon-button" onClick={() => void closeRun(run)} title={`Close tab (${ALT}W) — the session can still be resumed`} aria-label={`Close ${run.title}`}>
+                    <button className="rail-tab-close icon-button" onClick={() => void closeRun(run)} title="Close tab (⌃W) — the session can still be resumed" aria-label={`Close ${run.title}`}>
                         <Icon name="x" size={13} />
                     </button>
                 </span>

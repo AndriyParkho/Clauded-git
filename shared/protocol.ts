@@ -109,9 +109,39 @@ export interface Run {
     parentTitle: string | null;
     /** Auto-approbation propre à l'onglet ; `null` : suit le réglage global. */
     autoApprove: boolean | null;
+    /** Tags posés à la main (« stand by », « reviewed »…). */
+    tags: string[];
+    /** Tags posés par l'app d'après l'avancement (PR, CI, merges), un par groupe. */
+    autoTags: AutoTag[];
     createdAt: string;
     updatedAt: string;
 }
+
+/** Couleur d'un tag : neutre, en cours, réussi, à surveiller, en échec. */
+export type TagTone = 'neutral' | 'progress' | 'ok' | 'warn' | 'error';
+
+/**
+ * Groupe d'un tag automatique (au plus un tag par groupe) : la PR de l'onglet, ses checks, le merge
+ * dans la branche d'intégration (`develop`), le merge de la base dans la branche, et les workflows
+ * GitHub Actions lancés par ses merges (déploiements).
+ */
+export type AutoTagGroup = 'pr' | 'ci' | 'integration' | 'base' | 'actions';
+
+export interface AutoTag {
+    group: AutoTagGroup;
+    label: string;
+    tone: TagTone;
+    /** Explication affichée au survol (PR, branche, date). */
+    detail: string;
+    at: string;
+    /** Commit de la branche au moment du merge dans l'intégration : un push plus récent la rend obsolète. */
+    sha?: string;
+    /** Branche mergée (tag `base` en échec) : quand elle est dans la branche de l'onglet, le tag part. */
+    ref?: string;
+}
+
+/** Liste de départ des tags enregistrés (modifiable ensuite : ☆ pour en garder un, × pour l'oublier). */
+export const SUGGESTED_TAGS = ['stand by', 'reviewed', 'blocked', 'to test', 'waiting for feedback', 'ready to merge', 'to deploy'];
 
 /**
  * Onglet qui porte l'implémentation d'une issue : `implement`, ou l'onglet PR qu'il devient une fois
@@ -629,7 +659,15 @@ export interface JobInfo {
     output: string;
     /** Dossier où la commande tourne, relatif au worktree (absent : sa racine). */
     dir?: string;
+    /** Merge en échec : sa résolution, une fois lancée (le bouton ne la relance pas). */
+    resolution?: MergeResolutionState;
 }
+
+/**
+ * Résolution des conflits d'un merge : dans le chat d'un onglet (`runId`), par un agent en
+ * arrière-plan (`jobId`), ou terminée (le merge n'est plus en cours et la base est dans la branche).
+ */
+export type MergeResolutionState = { state: 'chat'; runId: number } | { state: 'background'; jobId: string } | { state: 'resolved' };
 
 export interface WorktreeInfo {
     branch: string | null;
@@ -991,7 +1029,9 @@ export interface ArtifactFile {
 }
 
 export type ServerMessage =
-    | { type: 'hello'; runs: Run[]; repos: Repo[]; account?: AccountUsage; asks: AskRequest[]; approval: ApprovalSettings }
+    | { type: 'hello'; runs: Run[]; repos: Repo[]; account?: AccountUsage; asks: AskRequest[]; approval: ApprovalSettings; tagList: string[] }
+    /** Tags enregistrés (proposés dans les menus de tags), après un changement. */
+    | { type: 'tagList'; tags: string[] }
     | { type: 'approval'; settings: ApprovalSettings }
     | { type: 'spec'; spec: SpecFile }
     | { type: 'specPlan'; plan: SpecPlan }
@@ -1010,6 +1050,8 @@ export type ServerMessage =
     | { type: 'models'; runId: number; models: ModelChoice[] }
     | { type: 'usage'; usage: UsageInfo }
     | { type: 'job'; job: JobInfo }
+    /** Liens GitHub et workflows d'un onglet, relus en arrière-plan (l'en-tête les affiche sans attendre). */
+    | { type: 'runLinks'; runId: number; links: RunLinks }
     | { type: 'review'; review: ReviewState }
     | { type: 'progress'; opId: string; steps: ProgressStep[] }
     | { type: 'error'; runId?: number; message: string };

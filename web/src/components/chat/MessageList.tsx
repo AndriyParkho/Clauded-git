@@ -1,10 +1,11 @@
 import type { ReactElement } from 'react';
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { Markdown } from '../Markdown';
-import { buildItems, type Item } from './items';
+import { EditableMessage } from './EditableMessage';
+import { buildItems, firstEditable, type Item } from './items';
 import { ToolCard } from './ToolCard';
 import type { RunView } from '../../store';
-import type { ImageAttachment } from '../../../../shared/protocol';
+import type { ImageAttachment, Run } from '../../../../shared/protocol';
 
 const USER_PREVIEW_CHARS = 280;
 const USER_PREVIEW_LINES = 4;
@@ -118,8 +119,10 @@ export const ItemView = memo(function ItemView({ item }: { item: Item }): ReactE
     }
 });
 
-export function MessageList({ view }: { view: RunView }): ReactElement {
+export function MessageList({ view, run }: { view: RunView; run: Run }): ReactElement {
     const items = useMemo(() => buildItems(view.messages), [view.messages]);
+    const editableFrom = useMemo(() => firstEditable(items), [items]);
+    const busy = run.state === 'running' || run.state === 'waiting' || run.state === 'starting';
     const container = useRef<HTMLDivElement>(null);
     const [atBottom, setAtBottom] = useState(true);
 
@@ -145,9 +148,15 @@ export function MessageList({ view }: { view: RunView }): ReactElement {
         <div className="messages-wrap">
             <div className="messages" ref={container} onScroll={onScroll}>
                 {!view.loaded && items.length === 0 && <div className="muted pad">loading session…</div>}
-                {items.map((item) => (
-                    <ItemView key={item.key} item={item} />
-                ))}
+                {items.map((item, i) =>
+                    item.kind === 'user' && item.uuid && i >= editableFrom ? (
+                        <EditableMessage key={item.key} runId={run.id} uuid={item.uuid} text={item.text} images={item.images} busy={busy} following={() => items.slice(i + 1)}>
+                            <ItemView item={item} />
+                        </EditableMessage>
+                    ) : (
+                        <ItemView key={item.key} item={item} />
+                    ),
+                )}
                 {view.partial && (
                     <div className="msg assistant streaming">
                         <Markdown text={view.partial} />

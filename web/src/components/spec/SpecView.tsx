@@ -148,6 +148,29 @@ function SpecVersions({ spec }: { spec: SpecFile | undefined }): ReactElement {
 
 const TITLES: Partial<Record<Panel, string>> = { spec: 'Spec', versions: 'Versions', plan: 'Issues' };
 
+/** Nom du fichier exporté, tiré du titre de l'onglet (`Spec · Logs et alertes` → `spec-logs-et-alertes.html`). */
+function exportName(run: Run, path: string): string {
+    const ext = /\.[a-z0-9]+$/i.exec(path)?.[0] ?? '.html';
+    const slug = run.title
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '');
+    return `${slug || 'spec'}${ext}`;
+}
+
+/** Télécharge la spec : le fichier vit dans les données de l'app, hors du dépôt. */
+function exportSpec(run: Run, spec: SpecFile): void {
+    if (spec.content == null) return;
+    const url = URL.createObjectURL(new Blob([spec.content], { type: isHtml(spec.path) ? 'text/html' : 'text/markdown' }));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = exportName(run, spec.path);
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 /** Onglet spec : le chat, et à côté la spec en direct, ses versions ou son découpage en issues. */
 export function SpecView({ run }: { run: Run }): ReactElement {
     const stored = useStore((s) => s.panels[run.id]);
@@ -165,7 +188,14 @@ export function SpecView({ run }: { run: Run }): ReactElement {
             options={(['spec', 'versions', 'plan'] as const).map((p) => ({ value: p, label: p === 'versions' && spec ? `Versions ${spec.versions.length}` : (TITLES[p] ?? p) }))}
         />
     );
-    const actions = <OpenMenu path={run.cwd} runId={run.id} />;
+    const actions = (
+        <>
+            <button disabled={spec?.content == null} onClick={() => spec && exportSpec(run, spec)} title={spec ? `Download the spec (${spec.path})` : undefined}>
+                Export
+            </button>
+            <OpenMenu path={run.cwd} runId={run.id} />
+        </>
+    );
 
     const subtitle = spec && (
         <span className="muted mono">

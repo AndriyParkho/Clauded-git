@@ -3,8 +3,10 @@ import { EventEmitter } from 'node:events';
 import { mkdir, readFile, stat, unlink, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { DATA_DIR } from './config.js';
-import { getRepo, getRun, getSpecPlanRow, getSpecVersion, insertRun, insertSpecVersion, latestSpecVersion, listSpecRuns, listSpecVersions, saveSpecPlanRow } from './db.js';
+import { getRepo, getRun, getSpecPlanRow, getSpecVersion, insertRun, updateRun, insertSpecVersion, latestSpecVersion, listSpecRuns, listSpecVersions, saveSpecPlanRow } from './db.js';
 import { exec } from './exec.js';
+import { DEFAULT_READY, setIssueStatus } from './issueStatus.js';
+import { loadProfile } from './profiles.js';
 import { getIssue, graphql, issueNodeIds, repoSlug } from './github.js';
 import { Progress } from './progress.js';
 import { watchDirectory, type Closable } from './watch.js';
@@ -26,8 +28,18 @@ export interface NewSpec {
     repoId?: number;
     /** Dossier (créé s'il n'existe pas) quand la spec ne part pas d'un dépôt. */
     cwd?: string;
-    /** Fichier de spec, relatif au dossier (`SPEC.html` par défaut ; `.md` pour une spec en markdown). */
+    /**
+     * Fichier de spec. Un simple nom (`SPEC.html` par défaut ; `.md` pour une spec en markdown) : rangé
+     * dans le dossier de l'onglet sous `~/.clauded-git/specs/`, hors du dépôt, propre à cette spec (deux
+     * specs du même dépôt ne se marchent pas dessus). Un chemin (absolu, ou relatif au dossier) : ce
+     * fichier-là, quand on veut vraiment écrire la spec dans le dépôt.
+     */
     file?: string;
+}
+
+/** Dossier des fichiers d'un onglet spec (la spec elle-même, quand elle n'est pas dans le dépôt). */
+export function specDir(runId: number): string {
+    return join(SPECS_DIR, `run-${runId}`);
 }
 
 function expand(path: string): string {
@@ -42,11 +54,16 @@ export async function startSpec(input: NewSpec): Promise<{ run: Run; draft: stri
     if (!raw) throw new Error('choose a repository or a folder');
     const cwd = resolve(expand(raw));
     await mkdir(cwd, { recursive: true });
-    const file = input.file?.trim() || DEFAULT_FILE;
-    const specPath = isAbsolute(file) ? file : resolve(cwd, file);
-    const existing = await readFile(specPath, 'utf8').catch(() => null);
+    const file = expand(input.file?.trim() || DEFAULT_FILE);
+    const inRepo = isAbsolute(file) || file.includes('/');
+    const chosen = inRepo ? (isAbsolute(file) ? file : resolve(cwd, file)) : null;
+    const existing = chosen ? await readFile(chosen, 'utf8').catch(() => null) : null;
 
-    const run = insertRun({ repoId: repo?.id ?? null, type: 'spec', cwd, title: `Spec · ${repo?.name ?? basename(cwd)}`, specPath });
+    const inserted = insertRun({ repoId: repo?.id ?? null, type: 'spec', cwd, title: `Spec · ${repo?.name ?? basename(cwd)}`, specPath: chosen });
+    // Le chemin dépend du numéro de l'onglet : fixé juste après sa création, avant d'ouvrir la session.
+    const specPath = chosen ?? join(specDir(inserted.id), basename(file));
+    await mkdir(dirname(specPath), { recursive: true });
+    const run = chosen ? inserted : (updateRun(inserted.id, { specPath }) ?? inserted);
     await sessions.open(run.id);
     await specWatcher.watchRun(run.id);
     return { run: getRun(run.id) ?? run, draft: specPrompt(cwd, specPath, existing !== null) };
@@ -61,6 +78,9 @@ export function specPrompt(cwd: string, specPath: string, exists: boolean): stri
         `Let's write the spec for this idea together in \`${shown}\`${exists ? ' (the file already exists: read it first and start from there)' : ''}.`,
         '',
         "- First ask me the missing questions needed to frame it (the problem, who uses it, what is out of scope), then write.",
+        ...(relative(cwd, specPath).startsWith('..')
+            ? [`- \`${shown}\` is a working document kept by the app, outside the repository: write the spec only there, never in the repository (no SPEC file, no doc added to the code). Read the code of \`${cwd}\` as much as needed.`]
+            : []),
         ...(isHtmlSpec(specPath)
             ? [
                   `- Keep \`${shown}\` up to date at every exchange: I see it rendered live next to the chat, like an artifact. It is a single self-contained HTML page, written to be read: clear typography, a table of contents for long specs, tables, callouts, diagrams (inline SVG, or mermaid from a CDN pinned to an exact version), screen mockups in HTML/CSS when they help.`,
@@ -321,7 +341,8 @@ export async function createPlanIssues(runId: number, opId: string | undefined):
         const parent = plan.parent?.include ? plan.parent : null;
         // Tout existe déjà : seuls les liens sont refaits (utile si une première passe a échoué dessus).
         const toCreate = [...(parent && parent.number === null ? [parent] : []), ...order.filter((i) => i.number === null)];
-        progress.plan([...toCreate.map((i) => `Creating: ${i.title}`), 'Parent/child links and dependencies']);
+        const readyStep = 'Parent issue: status Ready';
+        progress.plan([...toCreate.map((i) => `Creating: ${i.title}`), 'Parent/child links and dependencies', ...(parent ? [readyStep] : [])]);
 
         const numberOf = (key: string): number | null => (key === 'parent' ? (plan.parent?.number ?? null) : (plan.issues.find((i) => i.key === key)?.number ?? null));
         for (const issue of toCreate) {
@@ -363,6 +384,14 @@ export async function createPlanIssues(runId: number, opId: string | undefined):
             }
         }
         if (warnings.length) progress.detail(`${warnings.length} link${warnings.length !== 1 ? 's' : ''} rejected: the dependencies remain written in the issue bodies`);
+
+        // La parente part à « Ready » dans le GitHub Project (ajoutée au projet du dépôt s'il n'y en a qu'un).
+        if (parentNumber !== null) {
+            progress.step(readyStep);
+            const profile = await loadProfile(repo);
+            const notes = await setIssueStatus(repo, parentNumber, profile.readyStatuses ?? DEFAULT_READY, { forwardOnly: true, addToProject: true }).catch((error: unknown) => [String(error)]);
+            if (notes.length) progress.detail(notes.join(' · '));
+        }
         return { plan, warnings };
     });
 }
