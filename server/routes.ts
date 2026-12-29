@@ -370,7 +370,7 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
 
     app.put<{ Params: { id: string }; Body: { repoId?: number | null; parent?: SpecIssue | null; issues?: SpecIssue[] } }>('/api/runs/:id/spec/plan', async (request, reply) => {
         try {
-            const plan = updatePlan(Number(request.params.id), request.body ?? {});
+            const plan = await updatePlan(Number(request.params.id), request.body ?? {});
             broadcast({ type: 'specPlan', plan });
             return plan;
         } catch (error) {

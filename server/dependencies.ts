@@ -26,12 +26,14 @@ export function textDependencies(text: string): { dependsOn: number[]; blocks: n
 
 /** Relations natives « blocked by » de GitHub, pour plusieurs issues en une requête. */
 async function blockedBy(repo: Repo, numbers: number[]): Promise<Map<number, number[]>> {
-    const fields = numbers.map((n) => `i${n}: issue(number: ${n}) { blockedBy(first: 30) { nodes { number } } }`).join('\n');
-    const data = await graphqlPartial<{ repository: Record<string, { blockedBy: { nodes: Array<{ number: number }> } } | null> }>(
+    const fields = numbers.map((n) => `i${n}: issue(number: ${n}) { blockedBy(first: 30) { nodes { number repository { nameWithOwner } } } }`).join('\n');
+    const data = await graphqlPartial<{ repository: Record<string, { blockedBy: { nodes: Array<{ number: number; repository: { nameWithOwner: string } }> } } | null> }>(
         `query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { ${fields} } }`,
         { owner: repo.owner ?? '', name: repo.name ?? '' },
     );
-    return new Map(numbers.map((n) => [n, data.repository[`i${n}`]?.blockedBy.nodes.map((b) => b.number) ?? []]));
+    // Une issue d'un autre dépôt n'est pas suivie ici : son numéro désignerait une autre issue de celui-ci.
+    const here = repoSlug(repo).toLowerCase();
+    return new Map(numbers.map((n) => [n, data.repository[`i${n}`]?.blockedBy.nodes.filter((b) => b.repository.nameWithOwner.toLowerCase() === here).map((b) => b.number) ?? []]));
 }
 
 interface RefNode {

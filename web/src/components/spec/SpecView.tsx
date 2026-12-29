@@ -8,7 +8,7 @@ import { Markdown } from '../Markdown';
 import { OpenMenu } from '../OpenMenu';
 import { Icon } from '../Icon';
 import { ViewSwitch } from '../ViewSwitch';
-import { SpecPlanPanel } from './SpecPlanPanel';
+import { ImplementIssuesButton, SpecPlanPanel, useSpecPlan } from './SpecPlanPanel';
 import { HtmlSpec } from './HtmlSpec';
 import { chunkDiff, diffLines } from '../../../../shared/linediff';
 import type { Run, SpecFile } from '../../../../shared/protocol';
@@ -176,6 +176,7 @@ export function SpecView({ run }: { run: Run }): ReactElement {
     const stored = useStore((s) => s.panels[run.id]);
     const setPanel = useStore((s) => s.setPanel);
     const spec = useSpec(run.id);
+    const plan = useSpecPlan(run.id);
     // Par défaut, la spec est affichée ; `null` = panneau fermé.
     const panel = stored === undefined ? 'spec' : stored;
     const toggle = (next: Panel): void => setPanel(run.id, panel === next ? null : next);
@@ -194,6 +195,8 @@ export function SpecView({ run }: { run: Run }): ReactElement {
                 Export
             </button>
             <OpenMenu path={run.cwd} runId={run.id} />
+            {/* Volet Issues ouvert : le bouton y est déjà. */}
+            {plan && panel !== 'plan' && <ImplementIssuesButton plan={plan} primary />}
         </>
     );
 

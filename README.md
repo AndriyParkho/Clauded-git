@@ -65,10 +65,15 @@ artifact, affichée dans un iframe en bac à sable ; un fichier `.md` reste rend
 par spec) et le découpage en issues. Le fichier est un document de travail rangé dans
 `~/.clauded-git/specs/run-<id>/`, hors du dépôt : une spec par onglet, plusieurs specs du même dépôt en
 parallèle, « Export » pour le télécharger. La session y écrit grâce à `additionalDirectories`. Le découpage est écrit par la session dans
-`~/.clauded-git/specs/run-<id>.issues.json` ; la création des issues (et de leurs liens sous-issue et
+`~/.clauded-git/specs/run-<id>.issues.json` : un brouillon local, corrigé dans le volet Issues (l'app
+reporte les corrections dans le fichier) ou avec Claude. Rien ne part sur GitHub avant « Create » (avec
+confirmation) ou une demande explicite dans le chat (outil `create_spec_issues`) ; un hook refuse toute
+création pendant le tour de découpage. Chaque issue peut viser un autre dépôt (`repo` dans le fichier, menu
+dans le volet) : elle y est créée, avec des références `owner/name#n`. La création des issues (et de leurs liens sous-issue et
 « bloquée par ») est faite par l'app avec `gh`, comme la publication des reviews. Des issues déjà
 créées sur GitHub (à la main, ou par la session) se rattachent avec « existing issue # » : la
-parente et ses sous-issues. « Implement all » ouvre ensuite le lancement en lot.
+parente et ses sous-issues. « Implement N issues » (en-tête de
+l'onglet et volet Issues) ouvre ensuite le lancement en lot : un onglet par issue.
 
 ## Pages (artifacts)
 

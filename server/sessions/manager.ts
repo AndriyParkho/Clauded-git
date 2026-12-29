@@ -24,6 +24,7 @@ import { probeUsage, readUsage } from './account.js';
 import { PromptQueue, sessionOptions } from './options.js';
 import { intentHooks, intentInstructions } from './intent.js';
 import { APP_MCP, appMcpServer } from './appTools.js';
+import { SPEC_INSTRUCTIONS, specDraftHook } from './specDraft.js';
 import { createdIssue, createdIssueInHistory } from './links.js';
 import { readAiTitle, wantsAiTitle } from './title.js';
 import { CONTEXT_HINTS, sessionMcp } from './scope.js';
@@ -232,6 +233,7 @@ export class SessionManager extends EventEmitter<ManagerEvents> {
         const intent = intentInstructions(run);
         const hooks = intentHooks(run, mcpServers) ?? {};
         if (run.type === 'chat') hooks.PostToolUse = [...(hooks.PostToolUse ?? []), this.issueLinkHook(live)];
+        if (run.type === 'spec') hooks.PreToolUse = [...(hooks.PreToolUse ?? []), specDraftHook(() => live.messages)];
         live.q = query({
             prompt: queue,
             options: sessionOptions({
@@ -244,7 +246,7 @@ export class SessionManager extends EventEmitter<ManagerEvents> {
                 appMcp: appMcp ? { [APP_MCP]: appMcp } : undefined,
                 includePartialMessages: true,
                 canUseTool: (tool, input, options) => this.decidePermission(live, tool, input, options),
-                appendSystemPrompt: [artifactInstructions(run.id), CONTEXT_HINTS, ...(intent ? [intent] : [])].join('\n\n'),
+                appendSystemPrompt: [artifactInstructions(run.id), CONTEXT_HINTS, ...(intent ? [intent] : []), ...(run.type === 'spec' ? [SPEC_INSTRUCTIONS] : [])].join('\n\n'),
                 // Onglet spec : la spec et le découpage vivent dans les données de l'app, hors du dépôt.
                 additionalDirectories: run.type === 'spec' ? [join(DATA_DIR, 'specs')] : undefined,
                 hooks,

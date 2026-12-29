@@ -19,6 +19,24 @@ function bridge(scrollY: number): string {
   let timer;
   addEventListener('scroll', () => { clearTimeout(timer); timer = setTimeout(() => post({ kind: 'scroll', y: scrollY }), 150); }, { passive: true });
   addEventListener('mousedown', () => post({ kind: 'down' }));
+  // Un lien interne (#section) se résout sur l'adresse de l'app, dont la page hérite : on défile ici au
+  // lieu d'ouvrir une fenêtre. Un chemin relatif mènerait aussi à l'app : ignoré. Les vrais liens s'ouvrent.
+  const onLink = (e) => {
+    const link = e.target instanceof Element ? e.target.closest('a[href], area[href]') : null;
+    if (!link || e.defaultPrevented || e.button > 1) return;
+    const href = (link.getAttribute('href') || '').trim();
+    if (/^([a-z][a-z0-9+.-]*:|\\/\\/)/i.test(href)) return;
+    e.preventDefault();
+    if (!href.startsWith('#')) return;
+    let id = href.slice(1);
+    try { id = decodeURIComponent(id); } catch {}
+    const target = document.getElementById(id) || document.getElementsByName(id)[0];
+    if (!target) { if (!id || id === 'top') scrollTo(0, 0); return; }
+    for (let d = target.closest('details'); d; d = d.parentElement && d.parentElement.closest('details')) d.open = true;
+    target.scrollIntoView();
+  };
+  addEventListener('click', onLink);
+  addEventListener('auxclick', onLink);
   addEventListener('mouseup', () => setTimeout(() => {
     const s = getSelection();
     if (!s || s.isCollapsed || !s.rangeCount) return;
@@ -38,7 +56,7 @@ function bridge(scrollY: number): string {
 })();</script>`;
 }
 
-/** Page complète : les liens s'ouvrent dans un onglet du navigateur, le script juste avant `</body>`. */
+/** Page complète : les liens externes s'ouvrent dans un onglet du navigateur (les internes défilent, voir `bridge`), le script juste avant `</body>`. */
 function withBridge(html: string, scrollY: number): string {
     const head = '<base target="_blank">';
     const withHead = /<head[^>]*>/i.test(html) ? html.replace(/<head[^>]*>/i, (m) => `${m}${head}`) : `${head}${html}`;

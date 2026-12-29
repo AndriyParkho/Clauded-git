@@ -962,12 +962,21 @@ export interface SpecIssue {
     title: string;
     body: string;
     dependsOn: string[];
+    /** Dépôt où créer l'issue (`owner/name`) quand ce n'est pas celui du découpage. */
+    repo?: string | null;
     /** Décochée : pas créée. */
     include: boolean;
     /** Numéro et lien une fois créée sur GitHub. */
     number: number | null;
     url: string | null;
 }
+
+/** Dépôt (`owner/name`) d'une issue du découpage : celui où elle existe, sinon celui où elle sera créée. */
+export function specIssueRepo(issue: SpecIssue, home: string): string {
+    return /github\.[^/]+\/([^/]+\/[^/]+)\/issues\//.exec(issue.url ?? '')?.[1] ?? issue.repo ?? home;
+}
+
+export const sameRepo = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase();
 
 /** Découpage d'une spec en issues : une parente (facultative) et ses sous-issues. */
 export interface SpecPlan {

@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events';
 import { mkdir, readFile, stat, unlink, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { DATA_DIR } from './config.js';
-import { getRepo, getRun, getSpecPlanRow, getSpecVersion, insertRun, updateRun, insertSpecVersion, latestSpecVersion, listSpecRuns, listSpecVersions, saveSpecPlanRow } from './db.js';
+import { getRepo, getRun, listRepos, getSpecPlanRow, getSpecVersion, insertRun, updateRun, insertSpecVersion, latestSpecVersion, listSpecRuns, listSpecVersions, saveSpecPlanRow } from './db.js';
 import { exec } from './exec.js';
 import { DEFAULT_READY, setIssueStatus } from './issueStatus.js';
 import { loadProfile } from './profiles.js';
@@ -11,7 +11,9 @@ import { getIssue, graphql, issueNodeIds, repoSlug } from './github.js';
 import { Progress } from './progress.js';
 import { watchDirectory, type Closable } from './watch.js';
 import { sessions } from './sessions/manager.js';
+import { CREATE_ISSUES_TOOL, SPLIT_PROMPT_START } from './sessions/specDraft.js';
 import type { IssueDetail, Repo, Run, SpecFile, SpecIssue, SpecPlan } from '../shared/protocol.js';
+import { sameRepo, specIssueRepo } from '../shared/protocol.js';
 
 const SPECS_DIR = join(DATA_DIR, 'specs');
 const DEFAULT_FILE = 'SPEC.html';
@@ -90,7 +92,7 @@ export function specPrompt(cwd: string, specPath: string, exists: boolean): stri
               ]
             : [`- Keep \`${shown}\` up to date at every exchange: I see it rendered live next to the chat (markdown, diagrams in \`\`\`mermaid blocks).`, '- Mark the points awaiting my decision **[to decide]**.']),
         '- My feedback often quotes a passage of the spec (`>` block): change that passage, not the rest.',
-        "- Do not create any issue on GitHub: the app takes care of it when the spec is ready.",
+        "- Do not create any issue on GitHub: the breakdown into issues comes later, as a local draft, and they are created only when I say so.",
     ].join('\n');
 }
 
@@ -158,8 +160,14 @@ function uniqueKey(raw: string, taken: Set<string>, fallback: string): string {
     return key;
 }
 
+/** `owner/name`, ou une adresse GitHub ; une autre valeur est gardée telle quelle, et refusée à la création. */
+function repoName(value: unknown): string | null {
+    const raw = str(value).trim();
+    return raw.replace(/^(?:https?:\/\/|git@)?github\.com[/:]/i, '').replace(/\/+$/, '').replace(/\.git$/, '') || null;
+}
+
 /**
- * Lit le JSON écrit par la session (`{ parent, issues: [{ key, title, body, dependsOn }] }`). Tolérant :
+ * Lit le JSON écrit par la session (`{ parent, issues: [{ key, title, body, dependsOn, repo? }] }`). Tolérant :
  * clés manquantes ou en double renommées, dépendances inconnues ignorées.
  */
 export function parsePlan(raw: unknown): { parent: SpecIssue | null; issues: SpecIssue[] } {
@@ -170,31 +178,35 @@ export function parsePlan(raw: unknown): { parent: SpecIssue | null; issues: Spe
     const renamed = new Map<string, string>();
     const issues: SpecIssue[] = [];
     data.issues.forEach((item: unknown, index) => {
-        const entry = (item ?? {}) as { key?: unknown; title?: unknown; body?: unknown; dependsOn?: unknown };
+        const entry = (item ?? {}) as { key?: unknown; title?: unknown; body?: unknown; dependsOn?: unknown; include?: unknown; repo?: unknown };
         const title = str(entry.title).trim();
         if (!title) return;
         const original = str(entry.key) || String(index + 1);
         const key = uniqueKey(original, taken, `issue-${index + 1}`);
         if (!renamed.has(original)) renamed.set(original, key);
         const dependsOn = Array.isArray(entry.dependsOn) ? entry.dependsOn.map((d) => String(d)) : [];
-        issues.push({ key, title, body: str(entry.body), dependsOn, include: true, number: null, url: null });
+        issues.push({ key, title, body: str(entry.body), dependsOn, repo: repoName(entry.repo), include: entry.include !== false, number: null, url: null });
     });
     const keys = new Set(issues.map((i) => i.key));
     for (const issue of issues) {
         issue.dependsOn = [...new Set(issue.dependsOn.map((d) => renamed.get(d) ?? d).filter((d) => keys.has(d) && d !== issue.key))];
     }
-    const parentRaw = data.parent as { title?: unknown; body?: unknown } | null | undefined;
+    const parentRaw = data.parent as { title?: unknown; body?: unknown; include?: unknown } | null | undefined;
     const parentTitle = str(parentRaw?.title).trim();
-    const parent: SpecIssue | null = parentTitle ? { key: 'parent', title: parentTitle, body: str(parentRaw?.body), dependsOn: [], include: true, number: null, url: null } : null;
+    const parent: SpecIssue | null = parentTitle ? { key: 'parent', title: parentTitle, body: str(parentRaw?.body), dependsOn: [], include: parentRaw?.include !== false, number: null, url: null } : null;
     return { parent, issues };
 }
 
-/** Un nouveau découpage garde les issues déjà créées (même clé, ou même titre). */
+/**
+ * Un nouveau découpage garde les issues déjà créées (même clé, ou même titre). Une issue créée ailleurs que
+ * dans le dépôt maintenant demandé redevient un brouillon : elle est à créer dans le bon.
+ */
 export function mergeCreated(next: { parent: SpecIssue | null; issues: SpecIssue[] }, previous: SpecPlan): { parent: SpecIssue | null; issues: SpecIssue[] } {
     const created = [...(previous.parent ? [previous.parent] : []), ...previous.issues].filter((i) => i.number !== null);
     const keep = (issue: SpecIssue): SpecIssue => {
         const same = created.find((c) => c.key === issue.key) ?? created.find((c) => c.title.trim().toLowerCase() === issue.title.trim().toLowerCase());
-        return same ? { ...issue, number: same.number, url: same.url } : issue;
+        if (!same || (issue.repo && !sameRepo(issue.repo, specIssueRepo(same, issue.repo)))) return issue;
+        return { ...issue, repo: issue.repo ?? same.repo ?? null, number: same.number, url: same.url };
     };
     return { parent: next.parent ? keep(next.parent) : null, issues: next.issues.map(keep) };
 }
@@ -217,8 +229,25 @@ export async function importPlanFile(runId: number): Promise<SpecPlan | undefine
     return savePlan({ ...previous, ...mergeCreated(parsed, previous) }, { at: new Date().toISOString(), mtime: info.mtimeMs });
 }
 
+/**
+ * Reporte le découpage dans son fichier, que la session lit et modifie : sans ça, sa prochaine révision
+ * effacerait les corrections faites dans l'app. Une écriture de la session pas encore importée gagne.
+ */
+async function writePlanFile(plan: SpecPlan): Promise<SpecPlan> {
+    const row = getSpecPlanRow(plan.runId);
+    const info = await stat(plan.file).catch(() => undefined);
+    if (!info || (row?.importedMtime != null && info.mtimeMs > row.importedMtime)) return plan;
+    const state = (i: SpecIssue): object => ({ ...(i.include ? {} : { include: false }), ...(i.number !== null ? { number: i.number } : {}) });
+    const data = {
+        parent: plan.parent && { title: plan.parent.title, body: plan.parent.body, ...state(plan.parent) },
+        issues: plan.issues.map((i) => ({ key: i.key, title: i.title, body: i.body, dependsOn: i.dependsOn, ...(i.repo ? { repo: i.repo } : {}), ...state(i) })),
+    };
+    await writeFile(plan.file, `${JSON.stringify(data, null, 2)}\n`);
+    return savePlan(plan, { at: plan.importedAt ?? new Date().toISOString(), mtime: (await stat(plan.file)).mtimeMs });
+}
+
 /** Modifications faites dans l'app (titres, corps, dépendances, issues décochées, dépôt cible). */
-export function updatePlan(runId: number, patch: { repoId?: number | null; parent?: SpecIssue | null; issues?: SpecIssue[] }): SpecPlan {
+export async function updatePlan(runId: number, patch: { repoId?: number | null; parent?: SpecIssue | null; issues?: SpecIssue[] }): Promise<SpecPlan> {
     const plan = getPlan(runId);
     if (patch.repoId !== undefined) plan.repoId = patch.repoId;
     if (patch.parent !== undefined) plan.parent = patch.parent;
@@ -226,12 +255,12 @@ export function updatePlan(runId: number, patch: { repoId?: number | null; paren
         const keys = new Set(patch.issues.map((i) => i.key));
         plan.issues = patch.issues.map((i) => ({ ...i, dependsOn: i.dependsOn.filter((d) => keys.has(d) && d !== i.key) }));
     }
-    return savePlan(plan);
+    return writePlanFile(savePlan(plan));
 }
 
 /**
  * Rattache au découpage des issues qui existent déjà sur GitHub (créées à la main, ou par la session
- * malgré la consigne) : la parente donnée et ses sous-issues du même dépôt, ou l'issue seule si elle
+ * malgré la consigne) : la parente donnée et ses sous-issues (y compris d'autres dépôts), ou l'issue seule si elle
  * n'en a pas. Elles sont marquées créées : « Implement all » les propose, rien n'est recréé.
  */
 export async function linkExistingIssues(runId: number, number: number): Promise<SpecPlan> {
@@ -243,17 +272,24 @@ export async function linkExistingIssues(runId: number, number: number): Promise
     const subs = root.subIssues.filter((s) => !s.otherRepo);
     const details = await Promise.all(subs.map((s) => getIssue(repo, s.number)));
     const asSpecIssue = (issue: IssueDetail, key: string): SpecIssue => ({ key, title: issue.title, body: issue.body, dependsOn: [], include: true, number: issue.number, url: issue.url });
-    const linked = subs.length > 0 ? { parent: asSpecIssue(root, 'parent'), issues: details.map((d) => asSpecIssue(d, String(d.number))) } : { parent: null, issues: [asSpecIssue(root, String(root.number))] };
+    const elsewhere = root.subIssues.flatMap((s): SpecIssue[] =>
+        s.otherRepo
+            ? [{ key: `${s.otherRepo.split('/').at(-1)}-${s.number}`, title: s.title, body: '', dependsOn: [], repo: s.otherRepo, include: true, number: s.number, url: `https://github.com/${s.otherRepo}/issues/${s.number}` }]
+            : [],
+    );
+    const linked = root.subIssues.length > 0 ? { parent: asSpecIssue(root, 'parent'), issues: [...details.map((d) => asSpecIssue(d, String(d.number))), ...elsewhere] } : { parent: null, issues: [asSpecIssue(root, String(root.number))] };
     return savePlan({ ...plan, ...linked });
 }
 
 /** Consigne envoyée à la session pour qu'elle écrive le découpage dans le fichier de l'app. */
 export function planPrompt(run: Run, repo: Repo | undefined, file: string): string {
     const spec = run.specPath ? (relative(run.cwd, run.specPath).startsWith('..') ? run.specPath : relative(run.cwd, run.specPath)) : DEFAULT_FILE;
+    const home = repo?.owner ? `${repo.owner}/${repo.name}` : null;
+    const others = listRepos().filter((r) => r.enabled && r.owner && r.id !== repo?.id).map((r) => `\`${r.owner}/${r.name}\``);
     return [
-        `Break the spec \`${spec}\` down into GitHub issues${repo?.owner ? ` for ${repo.owner}/${repo.name}` : ''}.`,
+        `${SPLIT_PROMPT_START}${spec}\` down into GitHub issues${repo?.owner ? ` for ${repo.owner}/${repo.name}` : ''}.`,
         '',
-        `**Do not create any issue yourself.** Write the breakdown to \`${file}\` (overwrite the file if it exists): the app shows it to me, I correct it, then it creates the issues with parent/child and "blocked by" links.`,
+        `**This is a local draft: do not create any issue on GitHub now.** Write the breakdown to \`${file}\` (overwrite the file if it exists): the app shows it to me and I correct it, there or with you. Later I click “Create” in the app, or I tell you to create the issues: only then, call the \`${CREATE_ISSUES_TOOL}\` tool, which creates them with parent/child and "blocked by" links.`,
         '',
         '```json',
         '{',
@@ -268,10 +304,12 @@ export function planPrompt(run: Run, repo: Repo | undefined, file: string): stri
         "- `parent`: the umbrella issue (goal, context, key decisions from the spec); `null` if a single issue is enough.",
         "- One issue = one reasonably sized PR, deliverable and verifiable on its own. Its `body` (markdown) is self-contained: useful context, what needs to be done, and an \"Acceptance criteria\" section as checkboxes. Whoever implements it will not necessarily read the spec.",
         "- `key`: short, unique identifier. `dependsOn`: the keys of the issues that must be done first, with no cycles. Only add a dependency if it is real: independent issues will be implemented in parallel, each in its own branch.",
+        `- \`repo\` (\`"owner/name"\`): the repository whose code the issue changes, only when it is not ${home ? `\`${home}\`` : 'the main one'}. The issue is created there, so never just say in the body that the change belongs to another repository. Work spanning two repositories is two issues. ${others.length ? `Repositories I use here: ${others.join(', ')}; another one is fine if the work belongs there.` : ''}`.trimEnd(),
+        '- In a body, refer to the other issues by their title, not by number.',
         '- Titles and bodies in the language of the spec.',
-        '- If I ask you to revise the breakdown, rewrite the whole file.',
+        '- If I ask you to revise the breakdown, read the file again first (it holds the corrections I made in the app), then update it. Keep the `include`, `number` and `repo` fields you find there.',
         '',
-        'Finish with a short summary: the issues, their dependencies, and what you left out.',
+        'Finish with a short summary: the issues, their dependencies, and what you left out. Remind me that nothing is on GitHub yet.',
     ].join('\n');
 }
 
@@ -330,6 +368,62 @@ export async function ghCreateIssue(repo: Repo, title: string, body: string): Pr
  * et « bloquée par ». Chaque numéro est enregistré dès sa création : relancer ne crée pas de doublon.
  */
 export async function createPlanIssues(runId: number, opId: string | undefined): Promise<{ plan: SpecPlan; warnings: string[] }> {
+    // Le bouton et le chat peuvent la demander en même temps : deux passes créeraient des doublons.
+    if (creating.has(runId)) throw new Error('the issues of this spec are already being created');
+    creating.add(runId);
+    try {
+        return await createIncluded(runId, opId);
+    } finally {
+        creating.delete(runId);
+    }
+}
+
+/** Pour écrire une référence avec son dépôt (`owner/name#12`), sauf depuis une issue du même dépôt. */
+const NOWHERE: SpecIssue = { key: '', title: '', body: '', dependsOn: [], repo: '/', include: false, number: null, url: null };
+
+/** Refuse un dépôt introuvable, archivé ou sans issues. */
+async function checkIssueRepo(from: Repo, slug: string): Promise<void> {
+    if (!/^[\w.-]+\/[\w.-]+$/.test(slug)) throw new Error(`“${slug}” is not a repository: use owner/name. Nothing was created.`);
+    const result = await exec('gh', ['repo', 'view', slug, '--json', 'hasIssuesEnabled,isArchived'], { cwd: from.path });
+    if (result.code !== 0) throw new Error(`repository ${slug} cannot be read (${result.stderr.trim() || 'gh failed'}). Nothing was created.`);
+    const info = JSON.parse(result.stdout) as { hasIssuesEnabled?: boolean; isArchived?: boolean };
+    if (info.isArchived) throw new Error(`repository ${slug} is archived. Nothing was created.`);
+    if (info.hasIssuesEnabled === false) throw new Error(`issues are disabled in ${slug}. Nothing was created.`);
+}
+
+/** Identifiants GraphQL d'issues créées, lus dépôt par dépôt. */
+async function specNodeIds(issues: SpecIssue[], target: (issue: SpecIssue) => Repo): Promise<(issue: SpecIssue) => string | undefined> {
+    const groups = new Map<string, { repo: Repo; numbers: number[] }>();
+    for (const issue of issues) {
+        if (issue.number === null) continue;
+        const repo = target(issue);
+        const slug = repoSlug(repo).toLowerCase();
+        const group = groups.get(slug) ?? { repo, numbers: [] };
+        group.numbers.push(issue.number);
+        groups.set(slug, group);
+    }
+    const found = new Map<string, Map<number, string>>();
+    for (const [slug, { repo, numbers }] of groups) found.set(slug, await issueNodeIds(repo, numbers));
+    return (issue) => (issue.number === null ? undefined : found.get(repoSlug(target(issue)).toLowerCase())?.get(issue.number));
+}
+
+/** Specs dont les issues sont en cours de création. */
+const creating = new Set<number>();
+
+/** Création demandée dans le chat (outil de l'app) : reprend la dernière version du fichier, et résume. */
+export async function createIssuesFromChat(runId: number): Promise<string> {
+    const before = (await importPlanFile(runId)) ?? getPlan(runId);
+    const wanted = (plan: SpecPlan): SpecIssue[] => [...(plan.parent ? [plan.parent] : []), ...plan.issues].filter((i) => i.include);
+    const missing = new Set(wanted(before).filter((i) => i.number === null).map((i) => i.key));
+    if (wanted(before).length === 0) throw new Error('there is no breakdown yet: draft it first');
+    if (missing.size === 0) return `Nothing to create: these issues already exist (${wanted(before).map((i) => `#${i.number}`).join(', ')}). They were not changed.`;
+    const { plan, warnings } = await createPlanIssues(runId, undefined);
+    specWatcher.emit('plan', plan);
+    const created = wanted(plan).filter((i) => missing.has(i.key));
+    return ['Created on GitHub:', ...created.map((i) => `- #${i.number} ${i.title} (${i.url})`), ...(warnings.length ? ['', 'Links not set:', ...warnings.map((w) => `- ${w}`)] : [])].join('\n');
+}
+
+async function createIncluded(runId: number, opId: string | undefined): Promise<{ plan: SpecPlan; warnings: string[] }> {
     const progress = new Progress(opId);
     return progress.run(async () => {
         let plan = getPlan(runId);
@@ -344,13 +438,31 @@ export async function createPlanIssues(runId: number, opId: string | undefined):
         const readyStep = 'Parent issue: status Ready';
         progress.plan([...toCreate.map((i) => `Creating: ${i.title}`), 'Parent/child links and dependencies', ...(parent ? [readyStep] : [])]);
 
-        const numberOf = (key: string): number | null => (key === 'parent' ? (plan.parent?.number ?? null) : (plan.issues.find((i) => i.key === key)?.number ?? null));
+        const home = repoSlug(repo);
+        const target = (issue: SpecIssue): Repo => {
+            const slug = specIssueRepo(issue, home);
+            if (sameRepo(slug, home)) return repo;
+            const [owner, name] = slug.split('/');
+            return { ...repo, owner: owner ?? null, name: name ?? null };
+        };
+        // Vérifiés avant la première création : un dépôt faux laisserait le découpage à moitié créé.
+        for (const slug of new Set(toCreate.map((i) => specIssueRepo(i, home)).filter((s) => !sameRepo(s, home)))) await checkIssueRepo(repo, slug);
+
+        const find = (key: string): SpecIssue | null => (key === 'parent' ? plan.parent : plan.issues.find((i) => i.key === key)) ?? null;
+        /** `#12`, ou `owner/name#12` vue d'un autre dépôt. */
+        const ref = (issue: SpecIssue, from: SpecIssue): string => {
+            const slug = specIssueRepo(issue, home);
+            return sameRepo(slug, specIssueRepo(from, home)) ? `#${issue.number}` : `${slug}#${issue.number}`;
+        };
         for (const issue of toCreate) {
             progress.step(`Creating: ${issue.title}`);
-            const deps = issue.dependsOn.map(numberOf).filter((n): n is number => n !== null);
-            const body = deps.length ? `${issue.body.trimEnd()}\n\n---\nDepends on ${deps.map((n) => `#${n}`).join(', ')}.` : issue.body;
-            const created = await ghCreateIssue(repo, issue.title, body);
-            progress.detail(`#${created.number}`);
+            const deps = issue.dependsOn.map(find).filter((d): d is SpecIssue => d?.number != null);
+            const abroad = !sameRepo(specIssueRepo(issue, home), home);
+            // Entre dépôts, GitHub peut refuser le lien parent/enfant : la parente est aussi écrite dans le texte.
+            const footer = [...(abroad && parent && plan.parent?.number ? [`Part of ${ref(plan.parent, issue)}.`] : []), ...(deps.length ? [`Depends on ${deps.map((d) => ref(d, issue)).join(', ')}.`] : [])];
+            const body = footer.length ? `${issue.body.trimEnd()}\n\n---\n${footer.join('\n')}` : issue.body;
+            const created = await ghCreateIssue(target(issue), issue.title, body);
+            progress.detail(`${abroad ? specIssueRepo(issue, home) : ''}#${created.number}`);
             // Enregistré tout de suite : une erreur plus loin ne fait pas recréer celle-ci.
             if (issue.key === 'parent' && plan.parent) plan = savePlan({ ...plan, parent: { ...plan.parent, ...created } });
             else plan = savePlan({ ...plan, issues: plan.issues.map((i) => (i.key === issue.key ? { ...i, ...created } : i)) });
@@ -361,25 +473,27 @@ export async function createPlanIssues(runId: number, opId: string | undefined):
         const warnings: string[] = [];
         const children = plan.issues.filter((i) => i.include && i.number !== null) as Array<SpecIssue & { number: number }>;
         const parentNumber = parent ? plan.parent?.number ?? null : null;
-        const ids = await issueNodeIds(repo, [...(parentNumber !== null ? [parentNumber] : []), ...children.map((c) => c.number)]);
+        const root = parentNumber !== null ? plan.parent : null;
+        const id = await specNodeIds([...(root ? [root] : []), ...children], target);
         for (const child of children) {
-            const childId = ids.get(child.number);
-            if (!childId) continue;
-            if (parentNumber !== null) {
-                const parentId = ids.get(parentNumber);
-                if (parentId) {
-                    await graphql(`mutation($parent: ID!, $child: ID!) { addSubIssue(input: { issueId: $parent, subIssueId: $child }) { issue { number } } }`, { parent: parentId, child: childId }).catch((error: unknown) => {
-                        // Déjà sous-issue (relance) : pas un problème.
-                        if (!/already|duplicate/i.test(String(error))) warnings.push(`#${child.number} → sub-issue of #${parentNumber}: ${String(error)}`);
-                    });
-                }
+            const childId = id(child);
+            if (!childId) {
+                warnings.push(`${ref(child, NOWHERE)}: not found on GitHub, its links were not set`);
+                continue;
             }
-            for (const dep of child.dependsOn) {
-                const depNumber = numberOf(dep);
-                const depId = depNumber !== null ? ids.get(depNumber) : undefined;
-                if (!depId) continue;
+            const parentId = root ? id(root) : undefined;
+            if (root && parentId) {
+                await graphql(`mutation($parent: ID!, $child: ID!) { addSubIssue(input: { issueId: $parent, subIssueId: $child }) { issue { number } } }`, { parent: parentId, child: childId }).catch((error: unknown) => {
+                    // Déjà sous-issue (relance) : pas un problème.
+                    if (!/already|duplicate/i.test(String(error))) warnings.push(`${ref(child, root)} → sub-issue of ${ref(root, child)}: ${String(error)}`);
+                });
+            }
+            for (const key of child.dependsOn) {
+                const dep = find(key);
+                const depId = dep ? id(dep) : undefined;
+                if (!dep || !depId) continue;
                 await graphql(`mutation($issue: ID!, $blocking: ID!) { addBlockedBy(input: { issueId: $issue, blockingIssueId: $blocking }) { issue { number } } }`, { issue: childId, blocking: depId }).catch((error: unknown) => {
-                    if (!/already|duplicate/i.test(String(error))) warnings.push(`#${child.number} blocked by #${depNumber}: ${String(error)}`);
+                    if (!/already|duplicate/i.test(String(error))) warnings.push(`${ref(child, dep)} blocked by ${ref(dep, child)}: ${String(error)}`);
                 });
             }
         }
@@ -392,7 +506,7 @@ export async function createPlanIssues(runId: number, opId: string | undefined):
             const notes = await setIssueStatus(repo, parentNumber, profile.readyStatuses ?? DEFAULT_READY, { forwardOnly: true, addToProject: true }).catch((error: unknown) => [String(error)]);
             if (notes.length) progress.detail(notes.join(' · '));
         }
-        return { plan, warnings };
+        return { plan: await writePlanFile(plan), warnings };
     });
 }
 
